@@ -125,7 +125,8 @@ class Shipping_Usps extends \WC_Shipping_Method {
 			$rates[ $service ] = array( 'token' => $service, 'name' => sanitize_text_field( (string) ( $rate['servicelevel']['name'] ?? $service ) ), 'amount' => (float) $rate['amount'] );
 		}
 		$rates = array_values( $rates );
-		set_transient( $key, $rates, 30 * MINUTE_IN_SECONDS );
+		// Retry sooner when no USPS rate came back, such as before USPS is enabled in Shippo.
+		set_transient( $key, $rates, ( $rates ? 30 : 5 ) * MINUTE_IN_SECONDS );
 		return $rates;
 	}
 }
