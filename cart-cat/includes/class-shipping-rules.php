@@ -21,6 +21,7 @@ final class Shipping_Rules {
 		add_filter( 'woocommerce_cart_shipping_packages', array( self::class, 'estimate_missing_dimensions' ), 50 );
 		add_filter( 'woocommerce_shipping_ups_skip_item_box_packing', array( self::class, 'note_packing_package' ), 10, 4 );
 		add_filter( 'woocommerce_shipping_ups_boxpack_before_pack', array( self::class, 'non_wine_boxes' ) );
+		add_filter( 'woocommerce_shipping_ups_package_requests', array( self::class, 'custom_parcel_requests' ), 5, 2 );
 		add_filter( 'woocommerce_shipping_ups_package_requests', array( self::class, 'strip_package_signature' ), 10, 2 );
 		add_filter( 'woocommerce_shipping_ups_request', array( self::class, 'strip_shipment_signature' ), 10, 3 );
 		add_filter( 'woocommerce_package_rates', array( self::class, 'package_rates' ), 50, 2 );
@@ -140,6 +141,25 @@ final class Shipping_Rules {
 			$boxpack->add_box( $box['length'], $box['width'], $box['height'], $box['box_weight'], $box['max_weight'] );
 		}
 		return $boxpack;
+	}
+
+	/**
+	 * A measured custom package (Cart Cat) replaces UPS's own packing with one
+	 * package of that size. Signature and insurance options are kept, or the
+	 * adult signature is added for wine if packing could not run.
+	 */
+	public static function custom_parcel_requests( $requests, $package ) {
+		$parcel = $package['cart_cat_parcel'] ?? null;
+		if ( ! is_array( $parcel ) ) { return $requests; }
+		$first = is_array( $requests ) && isset( $requests[0] ) && is_array( $requests[0] ) ? $requests[0] : array();
+		$request = array(
+			'PackagingType' => array( 'Code' => '02', 'Description' => 'Package/customer supplied' ),
+			'Dimensions' => array( 'UnitOfMeasurement' => array( 'Code' => 'IN' ), 'Length' => (string) max( 1, round( $parcel['length'] ) ), 'Width' => (string) max( 1, round( $parcel['width'] ) ), 'Height' => (string) max( 1, round( $parcel['height'] ) ) ),
+			'PackageWeight' => array( 'UnitOfMeasurement' => array( 'Code' => 'LBS' ), 'Weight' => (string) $parcel['weight'] ),
+		);
+		if ( isset( $first['PackageServiceOptions'] ) ) { $request['PackageServiceOptions'] = $first['PackageServiceOptions']; }
+		elseif ( self::package_has_wine( (array) $package ) && 'US' === ( $package['destination']['country'] ?? '' ) ) { $request['PackageServiceOptions'] = array( 'DeliveryConfirmation' => array( 'DCISType' => '3' ) ); }
+		return array( $request );
 	}
 
 	/** Adult signature belongs to wine shipments only. */

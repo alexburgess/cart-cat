@@ -90,6 +90,9 @@ final class Drafts {
 		if ( in_array( $package['mode'] ?? '', array( 'manual', 'custom' ), true ) ) {
 			$out['fulfillment']['package'] = array( 'mode' => $package['mode'] );
 			if ( 'manual' === $package['mode'] ) { $out['fulfillment']['package']['template_id'] = self::text( $package['template_id'] ?? '', 40 ); }
+			if ( 'custom' === $package['mode'] && is_array( $package['size'] ?? null ) ) {
+				foreach ( array( 'length', 'width', 'height', 'weight' ) as $field ) { $out['fulfillment']['package']['size'][ $field ] = self::text( $package['size'][ $field ] ?? '', 12 ); }
+			}
 		}
 		foreach ( array_slice( (array) ( $raw['fulfillment']['rates'] ?? array() ), 0, 20, true ) as $key => $rate ) { $out['fulfillment']['rates'][ self::text( $key, 20 ) ] = self::text( $rate, 200 ); }
 		$out['hold_minutes'] = max( 15, min( 10080, (int) ( $raw['hold_minutes'] ?? Stock_Hold::config()['default_minutes'] ) ) );

@@ -23,10 +23,34 @@ final class Packaging {
 		if ( ! is_array( $choice ) || ! in_array( $choice['mode'] ?? '', self::MODES, true ) ) {
 			return new \WP_Error( 'cart_cat_package', 'Choose a valid shipping box.', array( 'status' => 400 ) );
 		}
+		if ( 'custom' === $choice['mode'] ) {
+			if ( ! isset( $choice['size'] ) || null === $choice['size'] ) { return array( 'mode' => 'custom' ); }
+			$size = self::normalize_size( $choice['size'] );
+			return is_wp_error( $size ) ? $size : array( 'mode' => 'custom', 'size' => $size );
+		}
 		if ( 'manual' !== $choice['mode'] ) { return array( 'mode' => $choice['mode'] ); }
 		$id = (string) ( $choice['template_id'] ?? '' );
 		if ( ! preg_match( '/^[a-f0-9]{32}$/D', $id ) ) { return new \WP_Error( 'cart_cat_package', 'Choose a valid shipping box.', array( 'status' => 400 ) ); }
 		return array( 'mode' => 'manual', 'template_id' => $id );
+	}
+
+	/** Custom package size in inches and pounds: {length,width,height,weight}, all required and positive. */
+	public static function normalize_size( $size ) {
+		$limits = array( 'length' => 108, 'width' => 108, 'height' => 108, 'weight' => 150 );
+		if ( ! is_array( $size ) ) { return new \WP_Error( 'cart_cat_package_size', 'Enter the package length, width, height and weight.', array( 'status' => 400 ) ); }
+		$out = array();
+		foreach ( $limits as $field => $max ) {
+			$value = $size[ $field ] ?? null;
+			if ( ! is_numeric( $value ) || (float) $value <= 0 || (float) $value > $max ) {
+				return new \WP_Error( 'cart_cat_package_size', sprintf( 'Enter a package %s between 0 and %d %s.', $field, $max, 'weight' === $field ? 'lb' : 'in' ), array( 'status' => 400 ) );
+			}
+			$out[ $field ] = round( (float) $value, 2 );
+		}
+		return $out;
+	}
+
+	public static function size_label( array $size ): string {
+		return sprintf( '%s × %s × %s in, %s lb', $size['length'] + 0, $size['width'] + 0, $size['height'] + 0, $size['weight'] + 0 );
 	}
 
 	/** Boxes known to On Cloud Wine, smallest first, with their bottle capacity. */
@@ -68,7 +92,10 @@ final class Packaging {
 		}
 		$auto = $automatic ? array( 'mode' => 'manual', 'template_id' => $automatic['id'], 'name' => $automatic['name'] ) : array( 'mode' => 'custom', 'template_id' => null, 'name' => 'Custom package' );
 		$selected = $auto; $notice = '';
-		if ( 'custom' === $choice['mode'] ) { $selected = array( 'mode' => 'custom', 'template_id' => null, 'name' => 'Custom package' ); }
+		if ( 'custom' === $choice['mode'] ) {
+			$selected = array( 'mode' => 'custom', 'template_id' => null, 'name' => isset( $choice['size'] ) ? 'Custom package, ' . self::size_label( $choice['size'] ) : 'Custom package' );
+			if ( isset( $choice['size'] ) ) { $selected['size'] = $choice['size']; }
+		}
 		if ( 'manual' === $choice['mode'] ) {
 			$match = array_values( array_filter( $options, static function ( $option ) use ( $choice ) { return $option['id'] === $choice['template_id']; } ) );
 			if ( $match ) {
@@ -82,6 +109,7 @@ final class Packaging {
 			'available' => self::available(),
 			'mode' => $choice['mode'],
 			'template_id' => $choice['template_id'] ?? null,
+			'size' => $choice['size'] ?? null,
 			'wine_bottles' => $bottles,
 			'automatic' => $auto,
 			'selected' => $selected,
@@ -97,8 +125,18 @@ final class Packaging {
 		$shipping = 'shipping' === ( $input['fulfillment']['type'] ?? '' );
 		if ( ! self::available() || ! $shipping || 'automatic' === ( $choice['mode'] ?? 'automatic' ) ) {
 			if ( self::is_cart_cat_choice( $order ) ) { $order->delete_meta_data( self::ORDER_META ); $order->delete_meta_data( '_cart_cat_package_choice' ); }
+			$order->delete_meta_data( '_cart_cat_package_size' );
 			return;
 		}
+		// On Cloud Wine stores no size, so staff copy this into its custom package fields.
+		if ( 'custom' === $choice['mode'] && isset( $choice['size'] ) ) {
+			$label = self::size_label( $choice['size'] );
+			if ( $label !== $order->get_meta( '_cart_cat_package_size' ) ) {
+				$order->update_meta_data( '_cart_cat_package_size', $label );
+				$order->add_order_note( 'Custom package quoted in Cart Cat: ' . $label . '. Enter this size in On Cloud Wine when buying the label.' );
+			}
+		}
+		else { $order->delete_meta_data( '_cart_cat_package_size' ); }
 		$class = self::PELICAN;
 		$order->update_meta_data( self::ORDER_META, array( 'account' => $class::account(), 'mode' => $choice['mode'], 'template_id' => 'manual' === $choice['mode'] ? (string) $choice['template_id'] : '' ) );
 		$order->update_meta_data( '_cart_cat_package_choice', 'yes' );

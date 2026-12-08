@@ -97,5 +97,16 @@ namespace {
 	check( is_wp_error( Packaging::normalize( array( 'mode' => 'other' ) ) ), 'bad mode rejected' );
 	check( array( 'mode' => 'custom' ) === Packaging::normalize( array( 'mode' => 'custom', 'template_id' => 'x' ) ), 'custom choice normalized' );
 
+	// Custom package size: validated, and UPS quotes exactly that package.
+	$sized = Packaging::normalize( array( 'mode' => 'custom', 'size' => array( 'length' => '10', 'width' => 8, 'height' => 6, 'weight' => '2.5' ) ) );
+	check( array( 'length' => 10.0, 'width' => 8.0, 'height' => 6.0, 'weight' => 2.5 ) === $sized['size'], 'custom size normalized' );
+	check( is_wp_error( Packaging::normalize( array( 'mode' => 'custom', 'size' => array( 'length' => 10, 'width' => 0, 'height' => 6, 'weight' => 2 ) ) ) ), 'zero size rejected' );
+	check( 'Custom package, 10 × 8 × 6 in, 2.5 lb' === Packaging::present( new Cart( array( array( 'data' => $ornament, 'quantity' => 3 ) ) ), $sized )['selected']['name'], 'custom size shown' );
+	$custom = Shipping_Rules::custom_parcel_requests( array(), $ornaments + array( 'cart_cat_parcel' => $sized['size'], 'destination' => array( 'country' => 'US' ) ) );
+	check( 1 === count( $custom ) && '10' === $custom[0]['Dimensions']['Length'] && '2.5' === $custom[0]['PackageWeight']['Weight'] && ! isset( $custom[0]['PackageServiceOptions'] ), 'UPS quotes the custom package without signature' );
+	$wineCustom = Shipping_Rules::custom_parcel_requests( array(), $mixed + array( 'cart_cat_parcel' => $sized['size'], 'destination' => array( 'country' => 'US' ) ) );
+	check( '3' === $wineCustom[0]['PackageServiceOptions']['DeliveryConfirmation']['DCISType'], 'wine custom package keeps adult signature' );
+	check( $requests === Shipping_Rules::custom_parcel_requests( $requests, $ornaments ), 'no custom size leaves UPS packing alone' );
+
 	echo "$checks shipping rule checks passed.\n";
 }

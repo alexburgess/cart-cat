@@ -697,11 +697,30 @@
 		select.value = choice.mode === 'manual' ? `manual:${choice.template_id}` : choice.mode;
 		if (!select.value) select.value = 'automatic';
 		select.disabled = !packaging.available;
+		const sizeBox = el('div', { class: 'cc-shipping-detail-fields cc-package-size', hidden: choice.mode !== 'custom' });
+		const sizeInputs = {};
+		[['length', 'Length (in)'], ['width', 'Width (in)'], ['height', 'Height (in)'], ['weight', 'Total weight (lb)']].forEach(([field, label]) => {
+			const id = `cc-package-${field}`;
+			const input = el('input', { id, type: 'number', min: '0', step: 'any', inputmode: 'decimal', value: choice.size?.[field] ?? '' });
+			// Only a complete size is sent; partial entry keeps the previous quote basis.
+			input.addEventListener('change', () => {
+				const size = {};
+				Object.entries(sizeInputs).forEach(([key, node]) => { size[key] = node.value.trim(); });
+				const complete = Object.values(size).every((value) => Number(value) > 0);
+				state.packageChoice = complete ? { mode: 'custom', size: Object.fromEntries(Object.entries(size).map(([key, value]) => [key, Number(value)])) } : { mode: 'custom' };
+			});
+			sizeInputs[field] = input;
+			const wrap = el('label', { for: id, class: 'cc-shipping-detail-field' });
+			wrap.append(el('span', {}, label), input);
+			sizeBox.append(wrap);
+		});
 		select.addEventListener('change', () => {
 			const [mode, id] = select.value.split(':');
 			state.packageChoice = mode === 'manual' ? { mode, template_id: id } : { mode };
+			sizeBox.hidden = mode !== 'custom';
 		});
-		group.append(el('label', { class: 'screen-reader-text', for: 'cc-package-choice' }, 'Shipping box'), select);
+		group.append(el('label', { class: 'screen-reader-text', for: 'cc-package-choice' }, 'Shipping box'), select, sizeBox);
+		if (choice.mode === 'custom') group.append(el('p', { class: 'cc-help' }, choice.size ? 'Shipping is quoted for this package. Enter the same size in On Cloud Wine when buying the label.' : 'Enter the packed size and total weight to quote this exact package.'));
 		const bottles = Number(packaging.wine_bottles || 0);
 		const help = el('p', { id: 'cc-package-help', class: 'cc-help' }, packaging.available
 			? (bottles ? `${bottles} bottle${bottles === 1 ? '' : 's'} of wine. The label will need an adult signature.` : 'No wine in this order, so no adult signature is needed.')

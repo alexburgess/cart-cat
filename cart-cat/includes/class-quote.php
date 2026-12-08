@@ -179,6 +179,15 @@ final class Quote {
 			}
 			$cart->set_applied_coupons( array( 'cart-cat-staff-discount' ) );
 		}
+		$parcel = $input['fulfillment']['package']['size'] ?? null;
+		if ( ! $pickup && is_array( $parcel ) ) {
+			// Staff measured the actual package: carriers quote exactly that.
+			add_filter( 'woocommerce_cart_shipping_packages', static function ( $packages ) use ( $parcel ) {
+				foreach ( $packages as &$package ) { $package['cart_cat_parcel'] = $parcel; }
+				unset( $package );
+				return $packages;
+			}, PHP_INT_MAX );
+		}
 		$packing_problems = array();
 		add_action( 'woocommerce_after_get_rates_for_package', static function ( $package, $method ) use ( &$packing_problems ) {
 			if ( 'ups' !== $method->id || ! empty( $method->rates ) ) { return; }
