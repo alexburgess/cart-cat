@@ -1,4 +1,14 @@
-# Cart Cat 0.1.23
+# Cart Cat 0.1.24
+
+## Version 0.1.24: shipping items without wine
+
+Wine and non-wine products now ship differently on the website checkout and in Cart Cat. A product is wine when it is in the `wine` product category or one of its subcategories, the same rule On Cloud Wine uses for labels.
+
+- **UPS quotes without wine** drop the store-wide adult signature (`DeliveryConfirmation`) and pack into the boxes listed under **Cart Cat → Settings → Boxes for items without wine** instead of the wine shippers. Packages with any wine are unchanged.
+- **Live USPS rates** come from the Shippo account On Cloud Wine already uses (`PUPEL_SHIPPO_TOKEN`, or `CART_CAT_SHIPPO_TOKEN` to override). Add **USPS (Shippo live rates)** to the shipping zone. It never offers rates for wine and stays silent if Shippo is unavailable.
+- **Missing weight or size**: quotes use the matching Catalog Canary shipping rule's sizes (marked as an estimate). If no rule applies and no carrier can quote, a **Shipping (estimate)** rate is offered at the fallback charge from Settings ($15 by default; blank turns it off). Website orders charged an estimate get an order note.
+- **Cart Cat** lists products missing weight or size with editable fields and **Save to product**, and shows the On Cloud Wine box (automatic, another box, or Custom package). A non-automatic choice is saved in On Cloud Wine's `_pupel_shipping_package` order field.
+
 
 The plugin source in `cart-cat/` was synchronized with the version 0.1.23 installation on Stone Tower production on December 8, 2026. Version 0.1.23 adds Form Orders with reusable order patterns, editable Order summary lines, separate Staff Notes and Note to customer, and a Regular/SOMMinar/Club order type. See `cart-cat/readme.txt` for the full changelog from 0.1.17 to 0.1.23, and [Testing](docs/testing.md) for validation boundaries. The runtime fixtures in `tests/` were written for 0.1.16 and have not been updated for these releases.
 

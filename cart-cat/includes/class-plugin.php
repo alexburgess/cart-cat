@@ -7,6 +7,7 @@ final class Plugin {
 		Drafts::register();
 		Order_Patterns::register();
 		Shipping_Contact::register();
+		Shipping_Rules::register();
 		Catalog::register();
 		Payments::register();
 		Square_Inventory::register();

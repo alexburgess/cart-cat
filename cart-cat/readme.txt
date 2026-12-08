@@ -3,7 +3,7 @@ Requires at least: 6.5
 Requires PHP: 8.1
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.1.23
+Stable tag: 0.1.24
 
 Prepare WooCommerce customer orders with store pricing, fulfillment, tax, and Square payment.
 
@@ -13,6 +13,12 @@ Cart Cat is a staff-only order preparation screen for WooCommerce administrators
 Install the supplied Quantity Crab and SquareWooSync compatibility changes before enabling payments. Use HTTPS and validate in a Square Sandbox staging environment before production release. Full installation and validation notes are included in the delivery bundle.
 
 == Changelog ==
+
+= 0.1.24 =
+Ship items without wine properly. UPS quotes for packages without wine no longer add an adult signature and use the boxes in Cart Cat Settings instead of wine shippers. Wine shipments are unchanged.
+Add live USPS rates through the store's Shippo account for orders without wine (add "USPS (Shippo live rates)" to a shipping zone).
+Products missing weight or size are quoted with their Catalog Canary rule sizes. If none applies, a configurable "Shipping (estimate)" charge ($15 by default) is offered and the order is noted for staff.
+Cart Cat shows the On Cloud Wine shipping box for each order and lets staff choose another box or a custom package. Staff can enter missing weight and size and save them to the product without leaving Cart Cat.
 
 = 0.1.23 =
 Add Form Orders with reusable order patterns, drag reordering, numbered and letter keyboard shortcuts, and confirmation after each successful product add. Start the next customer from the same pattern.

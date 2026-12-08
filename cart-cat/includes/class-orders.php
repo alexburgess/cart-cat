@@ -488,6 +488,7 @@ final class Orders {
 			return $stored;
 		}, $input['lines'] );
 		$order->update_meta_data( '_cart_cat_input', $input );
+		Packaging::apply( $order, $input );
 		Order_Type::set( $order, $input['order_type'] );
 		self::store_notes( $order, $input );
 		$order->update_meta_data( '_cart_cat_review', $review );

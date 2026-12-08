@@ -19,6 +19,7 @@ final class REST {
 			array( '/products', 'GET', static function ( $r ) { return Catalog::search( (string) $r->get_param( 'q' ) ); } ),
 			array( '/products/index', 'GET', static function ( $r ) { return Catalog::index( (int) $r->get_param( 'page' ), (string) $r->get_param( 'revision' ), '1' === (string) $r->get_param( 'check' ) ); } ),
 			array( '/products/(?P<id>\d+)', 'GET', static function ( $r ) { return Catalog::configuration( (int) $r['id'] ); } ),
+			array( '/products/(?P<id>\d+)/shipping', 'POST', static function ( $r ) { return Shipping_Details::save( (int) $r['id'], (array) $r->get_json_params() ); } ),
 			array( '/quote', 'POST', static function ( $r ) { return Quote::calculate( (array) $r->get_json_params() ); } ),
 			array( '/shipping/validate-address', 'POST', static function ( $r ) { $input = $r->get_json_params(); return Address_Validation::validate( is_array( $input ) ? ( $input['address'] ?? null ) : null ); } ),
 			array( '/orders', 'POST', static function ( $r ) { return Orders::create( (array) $r->get_param( 'input' ), (string) $r->get_param( 'quote_hash' ), (string) $r->get_param( 'request_id' ) ); } ),

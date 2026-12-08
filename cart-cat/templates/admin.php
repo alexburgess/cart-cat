@@ -137,6 +137,8 @@ defined( 'ABSPATH' ) || exit;
 						<div class="cc-ups-validation"><button id="cc-validate-ups" type="button" class="button" aria-describedby="cc-ups-help cc-ups-status"><?php esc_html_e( 'Validate with UPS', 'cart-cat' ); ?></button><p id="cc-ups-help" class="cc-help"><?php esc_html_e( 'Optional: check this address with UPS and review any suggested corrections.', 'cart-cat' ); ?></p><div id="cc-ups-status" class="cc-message" role="status" aria-live="polite" hidden></div><div id="cc-ups-candidates"></div></div>
 					</div>
 					<div id="cc-rates" aria-live="polite"></div>
+					<div id="cc-packaging" class="cc-packaging" hidden></div>
+					<div id="cc-shipping-details" class="cc-shipping-details" hidden></div>
 					<label id="cc-comp-shipping-option" class="cc-checkbox cc-comp-shipping" for="cc-comp-shipping" hidden><input id="cc-comp-shipping" type="checkbox" /><span><?php esc_html_e( 'Comp shipping', 'cart-cat' ); ?></span></label>
 					<div id="cc-heat-hold" hidden></div>
 				</section>

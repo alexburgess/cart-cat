@@ -21,6 +21,8 @@ final class Admin {
 
 	public static function settings() {
 		register_setting( 'cart_cat_settings', 'cart_cat_google_maps_browser_key', array( 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field', 'default' => '', 'show_in_rest' => false ) );
+		register_setting( 'cart_cat_settings', Shipping_Rules::FALLBACK_OPTION, array( 'type' => 'string', 'sanitize_callback' => array( Shipping_Rules::class, 'sanitize_fallback' ), 'default' => '15.00', 'show_in_rest' => false ) );
+		register_setting( 'cart_cat_settings', Shipping_Rules::BOXES_OPTION, array( 'type' => 'string', 'sanitize_callback' => array( Shipping_Rules::class, 'sanitize_boxes' ), 'default' => Shipping_Rules::DEFAULT_BOXES, 'show_in_rest' => false ) );
 	}
 
 	public static function render_settings() {
@@ -37,6 +39,17 @@ final class Admin {
 					<th scope="row"><label for="cart-cat-google-key"><?php esc_html_e( 'Google Maps browser API key', 'cart-cat' ); ?></label></th>
 					<td><input id="cart-cat-google-key" name="cart_cat_google_maps_browser_key" type="text" class="regular-text" value="<?php echo esc_attr( get_option( 'cart_cat_google_maps_browser_key', '' ) ); ?>" autocomplete="off" data-1p-ignore="true" aria-describedby="cart-cat-google-key-help" />
 					<p class="description" id="cart-cat-google-key-help"><?php esc_html_e( 'Use a browser key restricted to this website, with Maps JavaScript API and Places API (New) enabled in a Google Cloud project with billing enabled. This key is visible to staff browsers. Leave blank to disable address search.', 'cart-cat' ); ?> <a href="https://developers.google.com/maps/documentation/javascript/get-api-key" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Google setup instructions', 'cart-cat' ); ?></a></p></td>
+				</tr></table>
+				<h2><?php esc_html_e( 'Shipping without wine', 'cart-cat' ); ?></h2>
+				<p><?php esc_html_e( 'Orders without wine are quoted without an adult signature and in these boxes instead of wine shippers. Applies to the website checkout and Cart Cat.', 'cart-cat' ); ?></p>
+				<table class="form-table" role="presentation"><tr>
+					<th scope="row"><label for="cart-cat-non-wine-boxes"><?php esc_html_e( 'Boxes for items without wine', 'cart-cat' ); ?></label></th>
+					<td><textarea id="cart-cat-non-wine-boxes" name="<?php echo esc_attr( Shipping_Rules::BOXES_OPTION ); ?>" rows="5" class="large-text code" aria-describedby="cart-cat-boxes-help"><?php echo esc_textarea( (string) get_option( Shipping_Rules::BOXES_OPTION, Shipping_Rules::DEFAULT_BOXES ) ); ?></textarea>
+					<p class="description" id="cart-cat-boxes-help"><?php esc_html_e( 'One box per line: Name | length x width x height (inches) | box weight (lb) | maximum weight (lb). For example: Small mailer | 9 x 6 x 4 | 0.3 | 10. Leave empty to keep using the UPS box list.', 'cart-cat' ); ?></p></td>
+				</tr><tr>
+					<th scope="row"><label for="cart-cat-fallback-shipping"><?php esc_html_e( 'Fallback shipping charge', 'cart-cat' ); ?></label></th>
+					<td><input id="cart-cat-fallback-shipping" name="<?php echo esc_attr( Shipping_Rules::FALLBACK_OPTION ); ?>" type="number" min="0" step="0.01" class="small-text" value="<?php echo esc_attr( (string) get_option( Shipping_Rules::FALLBACK_OPTION, '15.00' ) ); ?>" aria-describedby="cart-cat-fallback-help" />
+					<p class="description" id="cart-cat-fallback-help"><?php esc_html_e( 'Offered as “Shipping (estimate)” only when no carrier can quote because a product has no weight or size and no Catalog Canary rule supplies one. The order gets a note to check postage. Leave blank to turn it off.', 'cart-cat' ); ?></p></td>
 				</tr></table>
 				<?php submit_button(); ?>
 			</form>

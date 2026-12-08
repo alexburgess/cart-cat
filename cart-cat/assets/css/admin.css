@@ -298,3 +298,14 @@
 @container cc-form-products (max-width: 485px) { .cc-form-product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container cc-form-products (max-width: 230px) { .cc-form-product-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 860px) { .cc-form-editor-layout { grid-template-columns: minmax(0, 1fr); } }
+
+/* Shipping box and missing shipping details */
+.cc-packaging, .cc-shipping-details { margin-top: 12px; }
+.cc-packaging select { max-width: 100%; min-width: 260px; }
+.cc-rate-estimate { margin-left: 6px; padding: 1px 6px; border-radius: 9px; background: #fcf0d6; color: #6b4d00; font-size: 11px; }
+.cc-warning { color: #8a4b00; }
+.cc-shipping-detail { padding: 8px 0; border-top: 1px solid #e0e0e0; }
+.cc-shipping-detail:first-of-type { border-top: 0; }
+.cc-shipping-detail-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.cc-shipping-detail-field { display: flex; flex-direction: column; font-size: 12px; }
+.cc-shipping-detail-field input { width: 90px; }

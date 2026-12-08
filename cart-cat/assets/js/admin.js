@@ -507,7 +507,7 @@
 			customer_note: $('cc-customer-note').value,
 			lines: state.lines.map((line) => ({ product_id: line.product_id, variation_id: line.variation_id || 0, quantity: line.quantity, addons: line.addons || {}, attributes: line.attributes || {}, ...(line.price_override ? { price_override: line.price_override } : {}) })),
 			discount: { type: $('cc-discount-type').value, amount: $('cc-discount-amount').value || '0', mode: root.querySelector('[name="cc-discount-mode"]:checked').value },
-			fulfillment: { type: fulfillment, rates, heat_hold_choice: root.querySelector('[name="cc-heat-choice"]:checked')?.value || '', ...(fulfillment === 'shipping' && $('cc-comp-shipping').checked ? { comp_shipping: true } : {}) },
+			fulfillment: { type: fulfillment, rates, heat_hold_choice: root.querySelector('[name="cc-heat-choice"]:checked')?.value || '', ...(fulfillment === 'shipping' && state.packageChoice && state.packageChoice.mode !== 'automatic' ? { package: state.packageChoice } : {}), ...(fulfillment === 'shipping' && $('cc-comp-shipping').checked ? { comp_shipping: true } : {}) },
 		};
 	}
 	function showFulfillment(type, compShipping = false) {
@@ -559,6 +559,7 @@
 		});
 		$('cc-quote-notices').replaceChildren();
 		$('cc-rates').replaceChildren();
+		clearShippingExtras();
 		$('cc-heat-hold').hidden = true;
 		$('cc-heat-hold').replaceChildren();
 	}
@@ -653,11 +654,14 @@
 				const input = el('input', { type: 'radio', name: `cc-rate-${pkg.package_index}`, value: rate.id, checked: Boolean(rate.selected) });
 				input.dataset.package = pkg.package_index;
 				label.append(input, el('span', {}, rate.label));
+				if (rate.estimated) label.append(el('small', { class: 'cc-rate-estimate' }, 'Estimate'));
 				if (!pickup || Number(rate.cost) !== 0) label.append(el('span', { class: 'cc-rate-cost' }, money(rate.cost, quote.currency)));
 				group.append(label);
 			});
 			$('cc-rates').append(group);
 		});
+		renderPackaging(quote.packaging);
+		renderShippingDetails(quote.shipping_details);
 		$('cc-heat-hold').replaceChildren();
 		$('cc-heat-hold').hidden = !quote.heat_hold?.required;
 		if (quote.heat_hold?.required) {
@@ -672,6 +676,89 @@
 			});
 			$('cc-heat-hold').append(box);
 		}
+	}
+	function clearShippingExtras() {
+		['cc-packaging', 'cc-shipping-details'].forEach((id) => { $(id).replaceChildren(); $(id).hidden = true; });
+	}
+	// The box On Cloud Wine will use for the label. Staff may pick another box or a custom package.
+	function renderPackaging(packaging) {
+		const box = $('cc-packaging');
+		box.replaceChildren();
+		box.hidden = !packaging;
+		if (!packaging) return;
+		const group = el('fieldset', { class: 'cc-rate-group' });
+		group.append(el('legend', {}, 'Shipping box'));
+		const select = el('select', { id: 'cc-package-choice', 'aria-describedby': 'cc-package-help' });
+		const auto = packaging.automatic || {};
+		select.append(el('option', { value: 'automatic' }, `Automatic: ${auto.name || 'Custom package'}`));
+		(packaging.options || []).forEach((option) => select.append(el('option', { value: `manual:${option.id}` }, option.bottle_capacity ? `${option.name} (holds ${option.bottle_capacity})` : option.name)));
+		select.append(el('option', { value: 'custom' }, 'Custom package (irregular)'));
+		const choice = state.packageChoice || { mode: 'automatic' };
+		select.value = choice.mode === 'manual' ? `manual:${choice.template_id}` : choice.mode;
+		if (!select.value) select.value = 'automatic';
+		select.disabled = !packaging.available;
+		select.addEventListener('change', () => {
+			const [mode, id] = select.value.split(':');
+			state.packageChoice = mode === 'manual' ? { mode, template_id: id } : { mode };
+		});
+		group.append(el('label', { class: 'screen-reader-text', for: 'cc-package-choice' }, 'Shipping box'), select);
+		const bottles = Number(packaging.wine_bottles || 0);
+		const help = el('p', { id: 'cc-package-help', class: 'cc-help' }, packaging.available
+			? (bottles ? `${bottles} bottle${bottles === 1 ? '' : 's'} of wine. The label will need an adult signature.` : 'No wine in this order, so no adult signature is needed.')
+			: 'On Cloud Wine boxes are unavailable here. Choose the box when buying the label.');
+		group.append(help);
+		if (packaging.warning) group.append(el('p', { class: 'cc-help cc-warning' }, packaging.warning));
+		box.append(group);
+	}
+	// Missing weight or size can be entered here and saved straight to the product.
+	function renderShippingDetails(details) {
+		const box = $('cc-shipping-details');
+		box.replaceChildren();
+		const products = details?.products || [];
+		box.hidden = !products.length;
+		if (!products.length) return;
+		const units = details.units || {};
+		const group = el('fieldset', { class: 'cc-rate-group' });
+		group.append(el('legend', {}, 'Shipping details'));
+		products.forEach((product) => {
+			const row = el('div', { class: 'cc-shipping-detail' });
+			row.append(el('strong', {}, product.name));
+			const suggested = product.suggested?.values || {};
+			if (product.estimated) row.append(el('p', { class: 'cc-help' }, `Shipping is estimated from the “${product.suggested.source}” sizes until you save.`));
+			else row.append(el('p', { class: 'cc-help' }, `Missing ${product.missing.join(', ')}. Shipping cannot be quoted exactly until these are saved.`));
+			const fields = el('div', { class: 'cc-shipping-detail-fields' });
+			const inputs = {};
+			[['weight', `Weight (${units.weight || 'lbs'})`], ['length', `Length (${units.dimension || 'in'})`], ['width', `Width (${units.dimension || 'in'})`], ['height', `Height (${units.dimension || 'in'})`]].forEach(([field, label]) => {
+				const id = `cc-ship-${product.product_id}-${field}`;
+				const value = Number(product.values?.[field]) > 0 ? product.values[field] : (suggested[field] || '');
+				const input = el('input', { id, type: 'number', min: '0', step: 'any', inputmode: 'decimal', value, disabled: !product.can_edit });
+				input.addEventListener('change', (event) => event.stopPropagation());
+				inputs[field] = input;
+				const wrap = el('label', { for: id, class: 'cc-shipping-detail-field' });
+				wrap.append(el('span', {}, label), input);
+				fields.append(wrap);
+			});
+			const status = el('span', { class: 'cc-help', role: 'status' });
+			const save = button('Save to product', async () => {
+				const values = {};
+				Object.entries(inputs).forEach(([field, input]) => { values[field] = input.value.trim(); });
+				if (Object.values(inputs).some((input) => !(Number(input.value) > 0))) { status.textContent = 'Enter a weight, length, width and height greater than zero.'; return; }
+				save.disabled = true; status.textContent = 'Saving…';
+				try {
+					await api(`products/${product.product_id}/shipping`, values);
+					status.textContent = 'Saved. Updating shipping…';
+					changed();
+				} catch (error) {
+					status.textContent = error.message; save.disabled = false;
+				}
+			});
+			save.disabled = !product.can_edit;
+			fields.append(save, status);
+			row.append(fields);
+			if (!product.can_edit) row.append(el('p', { class: 'cc-help' }, 'You do not have permission to edit this product.'));
+			group.append(row);
+		});
+		box.append(group);
 	}
 	function renderLinePrice(container, line, currency, decimals) {
 		container.replaceChildren();
@@ -1223,6 +1310,7 @@
 		root.querySelectorAll('[name="cc-discount-mode"]').forEach((node) => { node.checked = node.value === (input.discount?.mode || 'add'); });
 		root.querySelectorAll('[name="cc-fulfillment"]').forEach((node) => { node.checked = node.value === (input.fulfillment?.type || 'pickup'); });
 		showFulfillment(input.fulfillment?.type, input.fulfillment?.comp_shipping);
+		state.packageChoice = input.fulfillment?.package?.mode ? input.fulfillment.package : { mode: 'automatic' };
 		$('cc-selected-customer').replaceChildren();
 		if (state.customer.name) $('cc-selected-customer').append(el('strong', {}, state.customer.name), badges(state.customer.sources, state.customer.roles));
 		$('cc-selected-customer').hidden = !state.customer.name;
@@ -1317,6 +1405,7 @@
 		}
 		(review?.rates || []).forEach((pkg) => (pkg.rates || []).filter((rate) => rate.selected).forEach((rate) => fulfillment.append(el('p', {}, rate.label))));
 		if (shipping && review?.shipping_comped === true) fulfillment.append(el('p', {}, 'Shipping comped'));
+		if (shipping && review?.packaging?.selected?.name) fulfillment.append(el('p', { class: 'cc-help' }, `Box: ${review.packaging.selected.name}`));
 		const heat = review?.heat_hold;
 		const choice = heat?.choices?.find((option) => option.value === heat.choice);
 		if (choice) fulfillment.append(el('p', { class: 'cc-help' }, choice.label));
@@ -1846,6 +1935,7 @@
 		if (event.target.name === 'cc-fulfillment') {
 			showFulfillment(event.target.value);
 			$('cc-rates').replaceChildren();
+			clearShippingExtras();
 			$('cc-heat-hold').replaceChildren(); $('cc-heat-hold').hidden = true;
 		}
 		if (event.target.closest('#cc-billing-fields')) renderBillingSummary();

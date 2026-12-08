@@ -45,6 +45,10 @@ final class Quote {
 		$comp_shipping = self::normalize_comp_shipping( $fulfillment );
 		if ( is_wp_error( $comp_shipping ) ) { return $comp_shipping; }
 		if ( ! $comp_shipping ) { unset( $input['fulfillment']['comp_shipping'] ); }
+		$package_choice = Packaging::normalize( 'shipping' === $type ? ( $fulfillment['package'] ?? null ) : null );
+		if ( is_wp_error( $package_choice ) ) { return $package_choice; }
+		if ( 'automatic' === $package_choice['mode'] ) { unset( $input['fulfillment']['package'] ); }
+		else { $input['fulfillment']['package'] = $package_choice; }
 		if ( class_exists( 'Quantity_Crab_Discounts' ) && ! defined( 'Quantity_Crab_Discounts::CUSTOMER_CONTEXT_VERSION' ) ) { return self::error( 'quantity_compatibility', 'Quantity Crab needs the Cart Cat compatibility update before orders can be calculated.' ); }
 		$customer = Customers::resolve( (array) ( $input['customer'] ?? array() ), $fresh );
 		if ( is_wp_error( $customer ) ) { return $customer; }
@@ -183,7 +187,7 @@ final class Quote {
 				$product = $item['data']; if ( ! $product->needs_shipping() ) { continue; }
 				$missing = array();
 				foreach ( $fields as $field ) { $getter = 'get_' . $field; if ( ! (float) $product->$getter() ) { $missing[] = $field; } }
-				if ( $missing ) { $packing_problems[] = sprintf( 'UPS cannot quote %s because its shipping %s are missing. Complete these fields in the product’s Shipping settings.', wp_strip_all_tags( $product->get_name() ), implode( ', ', $missing ) ); }
+				if ( $missing ) { $packing_problems[] = sprintf( 'UPS cannot quote %s because its shipping %s are missing. Enter them under Shipping details below.', wp_strip_all_tags( $product->get_name() ), implode( ', ', $missing ) ); }
 			}
 		}, PHP_INT_MAX, 2 );
 		$cart->calculate_totals();
@@ -198,7 +202,10 @@ final class Quote {
 			$options = array();
 			foreach ( $package['rates'] as $id => $rate ) {
 				$waived = $waived_rates[ $index ][ $id ] ?? null;
-				$options[] = array( 'id' => $id, 'label' => wp_strip_all_tags( $rate->get_label() ), 'cost' => self::money( $waived['cost'] ?? $rate->get_cost() ), 'selected' => ( $chosen[ $index ] ?? '' ) === $id );
+				$option = array( 'id' => $id, 'label' => wp_strip_all_tags( $rate->get_label() ), 'cost' => self::money( $waived['cost'] ?? $rate->get_cost() ), 'selected' => ( $chosen[ $index ] ?? '' ) === $id );
+				$meta = $rate->get_meta_data();
+				if ( ! empty( $meta[ Shipping_Rules::ESTIMATED_META ] ) ) { $option['estimated'] = true; }
+				$options[] = $option;
 				if ( $waived && ( $chosen[ $index ] ?? '' ) === $id ) {
 					$shipping_original += $waived['cost'];
 					$shipping_original_tax += $waived['tax'];
@@ -213,6 +220,12 @@ final class Quote {
 		// Contact completeness blocks preparation without hiding otherwise valid delivery rates.
 		if ( ! $pickup && $needs_shipping ) {
 			$notices = array_merge( $notices, self::validate_shipping_contact( $customer['shipping'] ?? array() ) );
+		}
+		$packaging = null; $shipping_details = array();
+		if ( ! $pickup && $needs_shipping ) {
+			$packaging = Packaging::present( $cart, $input['fulfillment']['package'] ?? array( 'mode' => 'automatic' ) );
+			if ( $packaging['invalid'] ) { $notices[] = $packaging['warning']; }
+			$shipping_details = Shipping_Details::missing( $cart );
 		}
 		$hold = self::heat_hold( $input );
 		if ( $hold['required'] && ! in_array( $hold['choice'], array( 'hold', 'ship' ), true ) ) { $notices[] = 'Choose Heat Hold or Ship ASAP before preparing the order.'; }
@@ -253,6 +266,8 @@ final class Quote {
 		$quote['hold_minutes'] = $input['hold_minutes'];
 		$quote['order_type'] = $input['order_type'];
 		$quote['shipping_status'] = ! $needs_shipping ? 'not_required' : ( $shipping_available ? 'available' : 'unavailable' );
+		if ( $packaging ) { $quote['packaging'] = $packaging; }
+		if ( $shipping_details ) { $quote['shipping_details'] = array( 'units' => Shipping_Details::units(), 'products' => $shipping_details ); }
 		if ( $shipping_available && ( 0.0 !== $shipping_original || 0.0 !== $shipping_original_tax ) ) {
 			$quote['shipping_comped'] = true;
 			$quote['shipping_original'] = self::money( $shipping_original );

@@ -86,6 +86,11 @@ final class Drafts {
 			if ( is_wp_error( $comp_shipping ) ) { return $comp_shipping; }
 			if ( $comp_shipping ) { $out['fulfillment']['comp_shipping'] = true; }
 		}
+		$package = (array) ( $fulfillment['package'] ?? array() );
+		if ( in_array( $package['mode'] ?? '', array( 'manual', 'custom' ), true ) ) {
+			$out['fulfillment']['package'] = array( 'mode' => $package['mode'] );
+			if ( 'manual' === $package['mode'] ) { $out['fulfillment']['package']['template_id'] = self::text( $package['template_id'] ?? '', 40 ); }
+		}
 		foreach ( array_slice( (array) ( $raw['fulfillment']['rates'] ?? array() ), 0, 20, true ) as $key => $rate ) { $out['fulfillment']['rates'][ self::text( $key, 20 ) ] = self::text( $rate, 200 ); }
 		$out['hold_minutes'] = max( 15, min( 10080, (int) ( $raw['hold_minutes'] ?? Stock_Hold::config()['default_minutes'] ) ) );
 		if ( Order_Notes::is_split( $raw ) ) {
