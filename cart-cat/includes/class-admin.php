@@ -4,15 +4,18 @@ namespace Cart_Cat;
 defined( 'ABSPATH' ) || exit;
 
 final class Admin {
+	private static $form_orders_hook;
 
 	public static function register() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue' ), 99 );
 		add_action( 'admin_init', array( __CLASS__, 'settings' ) );
+		add_action( 'woocommerce_admin_order_data_after_order_details', array( __CLASS__, 'render_order_type' ) );
 	}
 
 	public static function menu() {
 		add_menu_page( __( 'Cart Cat', 'cart-cat' ), __( 'Cart Cat', 'cart-cat' ), 'manage_woocommerce', 'cart-cat', array( __CLASS__, 'render' ), 'none', 56 );
+		self::$form_orders_hook = add_submenu_page( 'cart-cat', __( 'Form Orders', 'cart-cat' ), __( 'Form Orders', 'cart-cat' ), 'manage_woocommerce', 'cart-cat-form-orders', array( __CLASS__, 'render_form_orders' ) );
 		add_submenu_page( 'cart-cat', __( 'Cart Cat settings', 'cart-cat' ), __( 'Settings', 'cart-cat' ), 'manage_options', 'cart-cat-settings', array( __CLASS__, 'render_settings' ) );
 	}
 
@@ -43,7 +46,8 @@ final class Admin {
 
 	public static function enqueue( $hook ) {
 		wp_enqueue_style( 'cart-cat-menu-icon', CART_CAT_URL . 'assets/css/menu-icon.css', array(), CART_CAT_VERSION );
-		if ( 'toplevel_page_cart-cat' !== $hook ) {
+		$form_orders = self::$form_orders_hook && self::$form_orders_hook === $hook;
+		if ( 'toplevel_page_cart-cat' !== $hook && ! $form_orders ) {
 			return;
 		}
 		// Addify globally enqueues its rule-editor assets (including unscoped details CSS)
@@ -55,7 +59,12 @@ final class Admin {
 		wp_enqueue_script( 'cart-cat-payment', CART_CAT_URL . 'assets/js/payment.js', array(), CART_CAT_VERSION, true );
 		wp_enqueue_script( 'cart-cat-catalog-cache', CART_CAT_URL . 'assets/js/catalog-cache.js', array(), CART_CAT_VERSION, true );
 		wp_enqueue_script( 'cart-cat-address-autocomplete', CART_CAT_URL . 'assets/js/address-autocomplete.js', array(), CART_CAT_VERSION, true );
-		wp_enqueue_script( 'cart-cat-admin', CART_CAT_URL . 'assets/js/admin.js', array( 'cart-cat-payment', 'cart-cat-catalog-cache', 'cart-cat-address-autocomplete' ), CART_CAT_VERSION, true );
+		$dependencies = array( 'cart-cat-payment', 'cart-cat-catalog-cache', 'cart-cat-address-autocomplete' );
+		if ( $form_orders ) {
+			wp_register_script( 'cart-cat-form-orders', CART_CAT_URL . 'assets/js/form-orders.js', array(), CART_CAT_VERSION, true );
+			$dependencies[] = 'cart-cat-form-orders';
+		}
+		wp_enqueue_script( 'cart-cat-admin', CART_CAT_URL . 'assets/js/admin.js', $dependencies, CART_CAT_VERSION, true );
 		wp_enqueue_script( 'cart-cat-icons', CART_CAT_URL . 'assets/js/icons.js', array( 'cart-cat-admin' ), CART_CAT_VERSION, true );
 		$bootstrap = array(
 			'restUrl' => esc_url_raw( rest_url( 'cart-cat/v1/' ) ),
@@ -71,7 +80,39 @@ final class Admin {
 		wp_add_inline_script( 'cart-cat-admin', 'window.CartCat = ' . wp_json_encode( $bootstrap ) . ';', 'before' );
 	}
 
+	public static function render_order_type( $order ) {
+		if ( ! Order_Type::can_edit( $order ) ) {
+			return;
+		}
+		$type = Order_Type::current( $order );
+		wp_enqueue_script( 'cart-cat-order-type', CART_CAT_URL . 'assets/js/order-type.js', array(), CART_CAT_VERSION, true );
+		?>
+		<p class="form-field form-field-wide" id="cart-cat-order-type"
+			data-url="<?php echo esc_url( rest_url( 'cart-cat/v1/orders/' . $order->get_id() . '/order-type' ) ); ?>"
+			data-nonce="<?php echo esc_attr( wp_create_nonce( 'wp_rest' ) ); ?>"
+			data-saved="<?php esc_attr_e( 'Order type saved.', 'cart-cat' ); ?>"
+			data-failed="<?php esc_attr_e( 'The order type could not be saved. Try again.', 'cart-cat' ); ?>">
+			<label for="cart-cat-order-type-select"><?php esc_html_e( 'Order type', 'cart-cat' ); ?></label>
+			<select id="cart-cat-order-type-select">
+				<?php foreach ( Order_Type::labels() as $value => $label ) : ?>
+					<option value="<?php echo esc_attr( $value ); ?>" <?php selected( $type, $value ); ?>><?php echo esc_html( $label ); ?></option>
+				<?php endforeach; ?>
+			</select>
+			<button type="button" class="button" disabled><?php esc_html_e( 'Save order type', 'cart-cat' ); ?></button>
+			<span class="description" role="status"></span>
+		</p>
+		<?php
+	}
+
 	public static function render() {
+		self::render_builder( false );
+	}
+
+	public static function render_form_orders() {
+		self::render_builder( true );
+	}
+
+	private static function render_builder( bool $form_orders ) {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			wp_die( esc_html__( 'You do not have permission to create customer orders.', 'cart-cat' ) );
 		}

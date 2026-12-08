@@ -46,7 +46,7 @@ final class Drafts {
 	private static function input( $raw ) {
 		if ( ! is_array( $raw ) || strlen( (string) wp_json_encode( $raw ) ) > 131072 || ! is_array( $raw['lines'] ?? array() ) || count( $raw['lines'] ?? array() ) > 100 ) { return self::error( 'draft_input', 'Save at most 100 product lines and 128 KB of draft details.', 422 ); }
 		$order_type = array_key_exists( 'order_type', $raw ) ? $raw['order_type'] : 'regular';
-		if ( ! in_array( $order_type, array( 'regular', 'somminar' ), true ) ) { return self::error( 'order_type', 'Choose a regular or SOMMinar order.', 422 ); }
+		if ( ! Order_Type::valid( $order_type ) ) { return self::error( 'order_type', 'Choose a valid order type.', 422 ); }
 		$out = array( 'customer' => array(), 'lines' => array(), 'order_type' => $order_type );
 		$customer = is_array( $raw['customer'] ?? null ) ? $raw['customer'] : array();
 		foreach ( array( 'first_name', 'last_name', 'email', 'phone' ) as $key ) { $out['customer'][ $key ] = self::text( $customer[ $key ] ?? '' ); }
@@ -80,8 +80,19 @@ final class Drafts {
 		}
 		$out['discount'] = array( 'type' => self::text( $raw['discount']['type'] ?? 'percent', 20 ), 'amount' => self::text( $raw['discount']['amount'] ?? '', 30 ), 'mode' => self::text( $raw['discount']['mode'] ?? 'add', 20 ) );
 		$out['fulfillment'] = array( 'type' => self::text( $raw['fulfillment']['type'] ?? 'pickup', 20 ), 'rates' => array(), 'heat_hold_choice' => self::text( $raw['fulfillment']['heat_hold_choice'] ?? '', 30 ) );
+		$fulfillment = (array) ( $raw['fulfillment'] ?? array() );
+		if ( array_key_exists( 'comp_shipping', $fulfillment ) ) {
+			$comp_shipping = Quote::normalize_comp_shipping( $fulfillment );
+			if ( is_wp_error( $comp_shipping ) ) { return $comp_shipping; }
+			if ( $comp_shipping ) { $out['fulfillment']['comp_shipping'] = true; }
+		}
 		foreach ( array_slice( (array) ( $raw['fulfillment']['rates'] ?? array() ), 0, 20, true ) as $key => $rate ) { $out['fulfillment']['rates'][ self::text( $key, 20 ) ] = self::text( $rate, 200 ); }
 		$out['hold_minutes'] = max( 15, min( 10080, (int) ( $raw['hold_minutes'] ?? Stock_Hold::config()['default_minutes'] ) ) );
+		if ( Order_Notes::is_split( $raw ) ) {
+			$notes = Order_Notes::normalize( $raw );
+			if ( is_wp_error( $notes ) ) { return $notes; }
+			return $out + $notes;
+		}
 		$out['order_notes'] = self::text( $raw['order_notes'] ?? '', 2000, true );
 		$out['order_notes_visible'] = true === ( $raw['order_notes_visible'] ?? false );
 		return $out;
@@ -93,10 +104,12 @@ final class Drafts {
 	}
 	private static function summary( $post, array $data ): array {
 		$customer = $data['input']['customer'];
-		return array( 'draft_id' => (int) $post->ID, 'title' => $data['title'], 'customer_name' => trim( $customer['first_name'] . ' ' . $customer['last_name'] ), 'email' => $customer['email'], 'item_count' => count( $data['input']['lines'] ), 'updated_at' => $data['updated_at'], 'updated_by' => $data['updated_by'], 'version' => $data['version'], 'state' => $data['state'], 'order_id' => 'prepared' === $data['state'] ? (int) ( $data['order_id'] ?? 0 ) : 0 );
+		$result = array( 'draft_id' => (int) $post->ID, 'title' => $data['title'], 'customer_name' => trim( $customer['first_name'] . ' ' . $customer['last_name'] ), 'email' => $customer['email'], 'item_count' => count( $data['input']['lines'] ), 'updated_at' => $data['updated_at'], 'updated_by' => $data['updated_by'], 'version' => $data['version'], 'state' => $data['state'], 'order_id' => 'prepared' === $data['state'] ? (int) ( $data['order_id'] ?? 0 ) : 0 );
+		if ( isset( $data['order_pattern_id'] ) ) { $result['order_pattern_id'] = (int) $data['order_pattern_id']; }
+		return $result;
 	}
 	private static function detail( $post, array $data ): array {
-		$result = self::summary( $post, $data );
+		$result = self::summary( $post, $data ) + Order_Notes::separate( $data['input'] );
 		$result['input'] = $data['input'];
 		if ( function_exists( 'wc_get_product' ) ) {
 			$products = array();
@@ -143,7 +156,17 @@ final class Drafts {
 			$identity = self::identity( $request['input'] ); if ( is_wp_error( $identity ) ) { return $identity; }
 			$title = self::text( $request['title'] ?? '', 160 );
 			if ( '' === $title ) { $title = trim( $input['customer']['first_name'] . ' ' . $input['customer']['last_name'] ) ?: 'Untitled draft'; }
-			$fingerprint = hash( 'sha256', wp_json_encode( array( $input, $identity, $title ) ) );
+			$fingerprint_fields = array( $input, $identity, $title );
+			$pattern_id = null;
+			if ( array_key_exists( 'order_pattern_id', $request ) ) {
+				$value = $request['order_pattern_id'];
+				$pattern_id = is_int( $value ) || ( is_string( $value ) && preg_match( '/\A[0-9]+\z/', $value ) ) ? filter_var( $value, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 1 ) ) ) : false;
+				if ( false === $pattern_id || ! Order_Patterns::exists( $pattern_id ) ) {
+					return self::error( 'pattern_not_found', 'This order pattern is no longer available.', 404 );
+				}
+				$fingerprint_fields[] = $pattern_id;
+			}
+			$fingerprint = hash( 'sha256', wp_json_encode( $fingerprint_fields ) );
 			$receipt = hash( 'sha256', get_current_user_id() . ':' . $request['request_id'] );
 			$existing = $id ? null : get_page_by_path( $create_slug, OBJECT, self::POST_TYPE );
 			if ( $existing ) {
@@ -163,8 +186,10 @@ final class Drafts {
 				}
 				if ( 'draft' !== $data['state'] ) { return self::error( 'draft_preparing', 'This draft has already entered order preparation. Reload its saved status.' ); }
 				if ( ! is_string( $request['version'] ?? null ) || ! hash_equals( $data['version'], $request['version'] ) ) { return self::error( 'draft_changed', 'Another staff member changed this draft. Reload it before saving your changes.' ); }
+				if ( Order_Notes::is_split( (array) $data['input'] ) && ! Order_Notes::is_split( $input ) ) { return Order_Notes::reload_required(); }
 			}
 			$data = array_merge( $data, array( 'input' => $input, 'identity' => $identity, 'title' => $title, 'state' => 'draft', 'version' => self::revision(), 'updated_at' => gmdate( 'c' ), 'updated_by' => self::text( wp_get_current_user()->display_name, 150 ) ) );
+			if ( null !== $pattern_id ) { $data['order_pattern_id'] = $pattern_id; }
 			if ( ! $id ) { $data['create_fingerprint'] = $fingerprint; $data['create_version'] = $data['version']; }
 			$data['receipts'][ $receipt ] = array( 'fingerprint' => $fingerprint, 'version' => $data['version'] );
 			$data['receipts'] = array_slice( $data['receipts'], -20, null, true );
@@ -222,6 +247,7 @@ final class Drafts {
 			if ( ! is_string( $request['version'] ?? null ) || ! hash_equals( $data['version'], $request['version'] ) ) { return self::error( 'draft_changed', 'Another staff member changed this draft. Reload it before preparing.' ); }
 			if ( ! self::request_valid( $request['request_id'] ?? null ) || ! is_string( $request['quote_hash'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/', $request['quote_hash'] ) ) { return self::error( 'draft_request', 'Refresh the quote before preparing this draft.', 422 ); }
 			$input = self::input( $request['input'] ?? null ); if ( is_wp_error( $input ) ) { return $input; }
+			if ( Order_Notes::is_split( (array) $data['input'] ) && ! Order_Notes::is_split( $input ) ) { return Order_Notes::reload_required(); }
 			$identity = self::identity( $request['input'] ); if ( is_wp_error( $identity ) ) { return $identity; }
 			$data['state'] = 'preparing';
 			$data['attempt'] = array( 'request_id' => 'draft-' . wp_generate_uuid4(), 'quote_hash' => $request['quote_hash'], 'input' => $input, 'identity' => $identity );

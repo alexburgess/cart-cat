@@ -85,7 +85,8 @@ final class Orders {
 		$order = self::load( $id ); if ( is_wp_error( $order ) ) { return $order; }
 		$input = self::editable_input( $order );
 		$editable = self::editable( $order );
-		return array( 'order_id' => $id, 'number' => $order->get_order_number(), 'status' => $order->get_status(), 'total' => $order->get_total(), 'currency' => $order->get_currency(), 'billing' => $order->get_address( 'billing' ), 'shipping' => self::shipping_address( $order ), 'payment_url' => $order->get_checkout_payment_url(), 'edit_url' => $order->get_edit_order_url(), 'version' => $order->get_meta( '_cart_cat_version' ), 'paid' => $order->is_paid(), 'preparation' => $order->get_meta( '_cart_cat_preparation' ), 'payment_email' => self::payment_email( $order ), 'hold' => Stock_Hold::details( $order ), 'payment_status' => Stock_Hold::payment_status( $order ), 'payment' => Payments::result( $order )['payment'] ?? null, 'order_notes' => (string) $order->get_meta( '_cart_cat_order_notes' ), 'order_notes_visible' => 'yes' === $order->get_meta( '_cart_cat_order_notes_visible' ), 'can_edit' => true === $editable && ! is_wp_error( $input ), 'edit_message' => is_wp_error( $editable ) ? $editable->get_error_message() : ( is_wp_error( $input ) ? $input->get_error_message() : '' ), 'input' => is_wp_error( $input ) ? null : $input, 'customer' => self::review( $order )['customer'], 'review' => self::review( $order ) );
+		$notes = self::stored_notes( $order, is_array( $input ) ? $input : array() );
+		return array( 'order_id' => $id, 'number' => $order->get_order_number(), 'status' => $order->get_status(), 'total' => $order->get_total(), 'currency' => $order->get_currency(), 'billing' => $order->get_address( 'billing' ), 'shipping' => self::shipping_address( $order ), 'payment_url' => $order->get_checkout_payment_url(), 'edit_url' => $order->get_edit_order_url(), 'version' => $order->get_meta( '_cart_cat_version' ), 'paid' => $order->is_paid(), 'preparation' => $order->get_meta( '_cart_cat_preparation' ), 'payment_email' => self::payment_email( $order ), 'hold' => Stock_Hold::details( $order ), 'payment_status' => Stock_Hold::payment_status( $order ), 'payment' => Payments::result( $order )['payment'] ?? null, 'can_edit' => true === $editable && ! is_wp_error( $input ), 'edit_message' => is_wp_error( $editable ) ? $editable->get_error_message() : ( is_wp_error( $input ) ? $input->get_error_message() : '' ), 'input' => is_wp_error( $input ) ? null : $input, 'customer' => self::review( $order )['customer'], 'review' => self::review( $order ) ) + $notes + Order_Notes::separate( $notes );
 	}
 	/** Suspend payment before exposing editable fields. The native order and its stock hold remain. */
 	public static function edit( int $id, string $version ) {
@@ -114,16 +115,28 @@ final class Orders {
 		} finally { Payment_Lock::release( $lease ); }
 	}
 	/** Replace a suspended order's prepared contents, never its identity or payment history. */
-	public static function prepare( int $id, array $input, string $quote_hash, string $version, string $request_id ) {
+	public static function prepare( int $id, array $input, string $quote_hash, string $version, string $request_id, $expected_order_type = null ) {
 		if ( ! preg_match( '/^[a-zA-Z0-9-]{16,80}$/', $request_id ) || ! preg_match( '/^[a-f0-9]{64}$/', $quote_hash ) ) { return self::error( 'request', 'Refresh the quote before preparing this order.' ); }
+		if ( null !== $expected_order_type && ! Order_Type::valid( $expected_order_type ) ) { return self::error( 'order_type', 'Reload the order to review its current type before preparing it.' ); }
 		$lease = Payment_Lock::acquire( $id ); if ( is_wp_error( $lease ) ) { return $lease; }
 		try {
 			$order = self::load( $id ); if ( is_wp_error( $order ) ) { return $order; }
+			if ( null !== $expected_order_type ) { $order->read_meta_data( true ); }
 			$request = hash( 'sha256', get_current_user_id() . ':' . $request_id . ':' . $version . ':' . $quote_hash );
 			if ( 'ready' === $order->get_meta( '_cart_cat_preparation' ) && hash_equals( (string) $order->get_meta( '_cart_cat_reprepare_request' ), $request ) ) { return self::get( $id ); }
 			if ( ! hash_equals( (string) $order->get_meta( '_cart_cat_version' ), $version ) ) { return self::error( 'order_changed', 'The order changed. Reload its current details before preparing it.', 409 ); }
+			if ( null !== $expected_order_type ) {
+				$current_type = Order_Type::current( $order );
+				// A partial preparation may already have saved the selected type.
+				if ( $current_type !== $expected_order_type && $current_type !== ( $input['order_type'] ?? 'regular' ) ) {
+					return self::error( 'order_type_changed', 'The order type changed. Reload this order and review its current type before preparing it again.', 409 );
+				}
+			}
 			$editable = self::editable( $order ); if ( is_wp_error( $editable ) ) { return $editable; }
 			if ( 'editing' !== $order->get_meta( '_cart_cat_preparation' ) ) { return self::error( 'not_editing', 'Open the order for changes before preparing it again.', 409 ); }
+			if ( ! Order_Notes::is_split( $input ) && Order_Notes::is_split( self::stored_notes( $order, (array) $order->get_meta( '_cart_cat_input' ) ) ) ) {
+				return Order_Notes::reload_required();
+			}
 			return Quote::with_quote( $input, true, static function ( $quote ) use ( $order, $quote_hash, $request ) {
 				if ( ! $quote['can_submit'] || ! hash_equals( $quote['hash'], $quote_hash ) ) { return self::error( 'stale_quote', 'The order has changed. Review the refreshed totals before continuing.', 409 ); }
 				$customer = $quote['_customer'];
@@ -175,11 +188,34 @@ final class Orders {
 		try { return self::email_locked( $id, $request ); }
 		finally { Payment_Lock::release( $lease ); }
 	}
-	private static function email_locked( int $id, array $request ) {
+	/** Staff integrations must authenticate the sender before calling this entry point. */
+	public static function resend_proposal( int $id, array $request ) {
+		$lease = Payment_Lock::acquire( $id ); if ( is_wp_error( $lease ) ) { return $lease; }
+		try { return self::email_locked( $id, $request, true ); }
+		finally { Payment_Lock::release( $lease ); }
+	}
+	public static function proposal_email_revision( $order ): string {
+		$hold = Stock_Hold::details( $order );
+		return hash( 'sha256', wp_json_encode( array( self::proposal_email_identity( $order ), $hold['minutes'], $hold['expires_at'], Stock_Hold::payment_status( $order ) ) ) );
+	}
+	public static function proposal_email_needs_review( $order ): bool {
+		$previous = $order->get_meta( '_cart_cat_payment_email' );
+		if ( ! is_array( $previous ) || empty( $previous['recipient'] ) || empty( $previous['accepted_at'] ) ) { return false; }
+		$previous_version = ( $previous['version'] ?? '' ) !== (string) $order->get_meta( '_cart_cat_version' );
+		return self::payment_email( $order, $previous_version )['uncertain'];
+	}
+	private static function proposal_email_identity( $order ): string {
+		return hash( 'sha256', wp_json_encode( array( $order->get_meta( '_cart_cat_version' ), $order->get_status(), $order->get_billing_email( 'edit' ), $order->get_meta( '_cart_cat_payment_email' ) ) ) );
+	}
+	private static function email_locked( int $id, array $request, bool $proposal = false ) {
 		$order = self::load( $id ); if ( is_wp_error( $order ) ) { return $order; }
-		$confirmation = $request ? self::email_request( $order, $request ) : null;
+		$confirmation = $proposal ? self::proposal_email_request( $order, $request ) : ( $request ? self::email_request( $order, $request ) : null );
 		if ( is_wp_error( $confirmation ) ) { return $confirmation; }
-		if ( $confirmation && 'accepted' === ( $confirmation['record']['state'] ?? '' ) ) { return array_merge( self::get( $id ), array( 'email_status' => 'sent' ) ); }
+		if ( $confirmation && 'accepted' === ( $confirmation['record']['state'] ?? '' ) ) {
+			return $proposal
+				? array( 'email_status' => 'sent', 'email_receipt' => $confirmation['record']['receipt'] )
+				: array_merge( self::get( $id ), array( 'email_status' => 'sent' ) );
+		}
 		if ( self::payment_email( $order )['uncertain'] ) { return self::error( 'email_status_unavailable', 'An email attempt was interrupted while sending. Check the email log before sending another payment email.', 409, array( 'hold' => Stock_Hold::details( $order ), 'payment_email' => self::payment_email( $order ) ) ); }
 		if ( Stock_Hold::deadline_passed( $order ) ) { return self::error( 'order_expired', 'This order’s payment deadline has passed. Review its payment status before preparing or emailing it again.', 409 ); }
 		if ( ! Square::public_config()['ready'] ) { return self::error( 'payment_unavailable', 'Square must be ready before sending a customer payment link.' ); }
@@ -187,6 +223,7 @@ final class Orders {
 		$emails = WC()->mailer()->get_emails();
 		$email = $emails['WC_Email_Customer_Invoice'] ?? null;
 		if ( ! $email ) { return self::error( 'email', 'The customer invoice email is unavailable.' ); }
+		$previous_contact = null;
 		if ( $confirmation ) {
 			if ( ! $order->has_status( 'pending' ) ) { return self::error( 'not_payable', 'Review this order before changing its stock hold or sending payment email.', 409 ); }
 			if ( ! Payments::can_expire( $order ) || $order->get_transaction_id() || $order->get_meta( '_cart_cat_square_payment_id' ) || ( $order->get_meta( 'square_order_id' ) && ! $order->get_meta( '_cart_cat_payment_attempt' ) ) ) { return self::error( 'payment_checking', 'Payment is being checked. Wait for its final result before sending payment email.', 409 ); }
@@ -195,22 +232,60 @@ final class Orders {
 			$validation = self::validate_payment( $order ); if ( is_wp_error( $validation ) ) { return $validation; }
 			$records = $order->get_meta( '_cart_cat_email_requests' ); $records = is_array( $records ) ? $records : array();
 			$record = $confirmation['record'];
-			if ( ! $record ) {
-				$hold = $order->get_meta( '_cart_cat_email_hold' );
-				$confirmed = is_array( $hold ) && ( $hold['version'] ?? '' ) === $request['version'];
-				$restart = ! Stock_Hold::managed( $order ) || ( ! $confirmed && ! self::payment_email( $order )['accepted'] ) || $request['hold_minutes'] !== Stock_Hold::details( $order )['minutes'];
-				$record = array( 'version' => $request['version'], 'minutes' => $request['hold_minutes'], 'fingerprint' => Payments::fingerprint( $order ), 'state' => 'applied', 'expires_at' => $restart ? time() + $request['hold_minutes'] * MINUTE_IN_SECONDS : (int) $order->get_meta( '_cart_cat_expires_at' ) );
+			if ( $proposal ) {
+				$hold = Stock_Hold::details( $order );
+				$now = time();
+				if ( $hold['expires_at'] && $hold['expires_at'] <= $now ) {
+					return self::error( 'order_expired', 'This order’s stock hold expired. Review it before sending payment email.', 409 );
+				}
+				$record = $record ?: array(
+					'intent' => $confirmation['intent'], 'base_identity' => self::proposal_email_identity( $order ),
+					'minutes' => $request['hold_minutes'],
+					'expires_at' => $hold['expires_at'] && $request['hold_minutes'] === $hold['minutes']
+						? $hold['expires_at'] : $now + $request['hold_minutes'] * MINUTE_IN_SECONDS,
+				);
+				if ( $order->get_billing_email( 'edit' ) !== $request['recipient'] ) {
+					$previous_contact = array(
+						'email' => $order->get_billing_email( 'edit' ), 'order_key' => $order->get_order_key(),
+						'version' => (string) $order->get_meta( '_cart_cat_version' ),
+						'snapshot' => (string) $order->get_meta( '_cart_cat_snapshot' ),
+					);
+					// Guest email verification uses the order address. Also invalidate the old link and any open payment form.
+					$order->set_billing_email( $request['recipient'] );
+					$order->set_order_key( wc_generate_order_key() );
+					$order->update_meta_data( '_cart_cat_version', hash( 'sha256', $previous_contact['version'] . ':' . wp_generate_uuid4() ) );
+					$order->update_meta_data( '_cart_cat_snapshot', Payments::fingerprint( $order ) );
+				}
+				$record['version'] = (string) $order->get_meta( '_cart_cat_version' );
+				$record['state'] = 'sending';
 				$records[ $confirmation['key'] ] = $record;
 				$order->update_meta_data( '_cart_cat_email_requests', $records );
-				$order->update_meta_data( '_cart_cat_email_hold', array( 'version' => $request['version'], 'minutes' => $request['hold_minutes'], 'expires_at' => $record['expires_at'] ) );
-				$hold_result = Stock_Hold::confirm_email( $order, $request['hold_minutes'], $record['expires_at'] );
+				$order->update_meta_data( '_cart_cat_email_hold', array( 'version' => $record['version'], 'minutes' => $record['minutes'], 'expires_at' => $record['expires_at'] ) );
+				$hold_result = Stock_Hold::confirm_email( $order, $record['minutes'], $record['expires_at'], null !== $previous_contact );
 				if ( is_wp_error( $hold_result ) ) { return $hold_result; }
-			} elseif ( $record['minutes'] !== Stock_Hold::details( $order )['minutes'] || $record['expires_at'] !== (int) $order->get_meta( '_cart_cat_expires_at' ) ) {
-				return self::error( 'email_request_changed', 'The stock hold changed after this email attempt. Review the current order before sending again.', 409 );
+			} else {
+				if ( ! $record ) {
+					$hold = $order->get_meta( '_cart_cat_email_hold' );
+					$confirmed = is_array( $hold ) && ( $hold['version'] ?? '' ) === $request['version'];
+					$restart = ! Stock_Hold::managed( $order ) || ( ! $confirmed && ! self::payment_email( $order )['accepted'] ) || $request['hold_minutes'] !== Stock_Hold::details( $order )['minutes'];
+					$record = array( 'version' => $request['version'], 'minutes' => $request['hold_minutes'], 'fingerprint' => Payments::fingerprint( $order ), 'state' => 'applied', 'expires_at' => $restart ? time() + $request['hold_minutes'] * MINUTE_IN_SECONDS : (int) $order->get_meta( '_cart_cat_expires_at' ) );
+					$records[ $confirmation['key'] ] = $record;
+					$order->update_meta_data( '_cart_cat_email_requests', $records );
+					$order->update_meta_data( '_cart_cat_email_hold', array( 'version' => $request['version'], 'minutes' => $request['hold_minutes'], 'expires_at' => $record['expires_at'] ) );
+					$hold_result = Stock_Hold::confirm_email( $order, $request['hold_minutes'], $record['expires_at'] );
+					if ( is_wp_error( $hold_result ) ) { return $hold_result; }
+				} elseif ( $record['minutes'] !== Stock_Hold::details( $order )['minutes'] || $record['expires_at'] !== (int) $order->get_meta( '_cart_cat_expires_at' ) ) {
+					return self::error( 'email_request_changed', 'The stock hold changed after this email attempt. Review the current order before sending again.', 409 );
+				}
+				if ( ! Payment_Lock::owned( $id ) ) { return self::error( 'payment_busy', 'The order lock was lost. Reload before sending the email.', 409 ); }
+				$record['state'] = 'sending';
+				$records[ $confirmation['key'] ] = $record;
+				$order->update_meta_data( '_cart_cat_email_requests', $records );
+				$order->save_meta_data();
 			}
-			if ( ! Payment_Lock::owned( $id ) ) { return self::error( 'payment_busy', 'The order lock was lost. Reload before sending the email.', 409 ); }
-			$record['state'] = 'sending'; $records[ $confirmation['key'] ] = $record;
-			$order->update_meta_data( '_cart_cat_email_requests', $records ); $order->save_meta_data();
+		}
+		if ( $proposal && ! Payment_Lock::owned( $id ) ) {
+			return self::error( 'email_status_unavailable', 'The store could not confirm this attempt. Review the order before sending another payment email.', 409 );
 		}
 		$sent = null; $recipient = $order->get_billing_email();
 		$watch = static function ( $success, $email_id, $object ) use ( &$sent, $email ) { if ( $object === $email ) { $sent = (bool) $success; } };
@@ -226,16 +301,85 @@ final class Orders {
 		try { $email->trigger( $id, $order ); } catch ( \Throwable $error ) { /* Without a callback result, delivery remains uncertain. */ }
 		finally { remove_action( 'woocommerce_email_sent', $watch, 10 ); remove_filter( 'woocommerce_mail_callback_params', $watch_recipient, PHP_INT_MAX ); }
 		if ( true !== $sent ) {
-			if ( $confirmation && false === $sent && Payment_Lock::owned( $id ) ) { $records[ $confirmation['key'] ]['state'] = 'failed'; $order->update_meta_data( '_cart_cat_email_requests', $records ); $order->save_meta_data(); }
+			if ( $confirmation && false === $sent && Payment_Lock::owned( $id ) ) {
+				$records[ $confirmation['key'] ]['state'] = 'failed';
+				$order->update_meta_data( '_cart_cat_email_requests', $records );
+				if ( $previous_contact ) {
+					$order->set_billing_email( $previous_contact['email'] );
+					$order->set_order_key( $previous_contact['order_key'] );
+					$order->update_meta_data( '_cart_cat_version', $previous_contact['version'] );
+					$order->update_meta_data( '_cart_cat_snapshot', $previous_contact['snapshot'] );
+					$order->update_meta_data( '_cart_cat_email_hold', array( 'version' => $previous_contact['version'], 'minutes' => $record['minutes'], 'expires_at' => $record['expires_at'] ) );
+					if ( is_wp_error( Stock_Hold::restore_email_order( $order ) ) ) {
+						return self::error( 'email_status_unavailable', 'The recipient change could not be confirmed. Review the order before sending another payment email.', 409 );
+					}
+				} else { $order->save_meta_data(); }
+			} elseif ( $proposal && false === $sent ) {
+				return self::error( 'email_status_unavailable', 'The recipient change could not be confirmed. Review the order before sending another payment email.', 409 );
+			}
 			if ( $confirmation && null === $sent ) { return self::error( 'email_status_unavailable', 'The email result is uncertain. Check the email log before sending another payment email.', 409, array( 'hold' => Stock_Hold::details( $order ), 'payment_email' => self::payment_email( $order ) ) ); }
 			return self::error( 'email_failed', 'The email was not accepted for sending. The order and its stock hold are saved; retry this payment email.', 502, array( 'hold' => Stock_Hold::details( $order ), 'payment_email' => self::payment_email( $order ) ) );
 		}
 		if ( ! Payment_Lock::owned( $id ) ) { return self::error( 'email_status_unavailable', 'The email was accepted for sending, but its order status could not be saved. Reload the order before continuing.', 409 ); }
-		$order->update_meta_data( '_cart_cat_payment_email', array( 'recipient' => $recipient, 'accepted_at' => gmdate( 'Y-m-d\TH:i:s\Z' ), 'version' => (string) $order->get_meta( '_cart_cat_version' ) ) );
-		if ( $confirmation ) { $records[ $confirmation['key'] ]['state'] = 'accepted'; $order->update_meta_data( '_cart_cat_email_requests', $records ); }
+		$accepted_at = gmdate( 'Y-m-d\TH:i:s\Z' );
+		$accepted = array( 'recipient' => $recipient, 'accepted_at' => $accepted_at, 'version' => (string) $order->get_meta( '_cart_cat_version' ) );
+		if ( $confirmation ) {
+			$accepted['request_key'] = $confirmation['key'];
+			$records[ $confirmation['key'] ]['state'] = 'accepted';
+			if ( $proposal ) {
+				$receipt = array( 'recipient' => $recipient, 'accepted_at' => $accepted_at, 'expires_at' => $record['expires_at'] );
+				$records[ $confirmation['key'] ]['receipt'] = $receipt;
+			}
+			$order->update_meta_data( '_cart_cat_email_requests', $records );
+		}
+		$order->update_meta_data( '_cart_cat_payment_email', $accepted );
 		$order->save_meta_data();
-		$order->add_order_note( 'Cart Cat payment email accepted for sending to the order billing email.' );
-		return array_merge( self::get( $id ), array( 'email_status' => 'sent' ) );
+		$actor = $proposal ? sanitize_text_field( (string) ( $request['staff_actor_id'] ?? '' ) ) : '';
+		$order->add_order_note( $actor
+			? sprintf( 'Cart Cat payment email accepted for sending from On Cloud Wine (staff ID %s).', $actor )
+			: 'Cart Cat payment email accepted for sending to the order billing email.' );
+		return $proposal ? array( 'email_status' => 'sent', 'email_receipt' => $receipt ) : array_merge( self::get( $id ), array( 'email_status' => 'sent' ) );
+	}
+	private static function proposal_email_request( $order, array $request ) {
+		$version = $request['version'] ?? null;
+		$revision = $request['expected_revision'] ?? null;
+		$request_id = $request['request_id'] ?? null;
+		$recipient = $request['recipient'] ?? null;
+		$expected_deadline = $request['expected_expires_at'] ?? null;
+		if ( ! is_string( $version ) || ! preg_match( '/^[a-f0-9]{64}$/D', $version )
+			|| ! is_string( $revision ) || ! preg_match( '/^[a-f0-9]{64}$/D', $revision )
+			|| ! is_string( $request_id ) || ! preg_match( '/^[a-zA-Z0-9-]{16,80}$/D', $request_id )
+			|| ! is_int( $expected_deadline ) || $expected_deadline < 0 ) {
+			return self::error( 'email_request', 'Review the payment email and its deadline before sending.', 422 );
+		}
+		if ( ! is_string( $recipient ) || strlen( $recipient ) > 254 || ! is_email( $recipient ) || sanitize_email( $recipient ) !== $recipient ) {
+			return self::error( 'email_recipient', 'Enter a valid email address for this order.', 422 );
+		}
+		$minutes = Stock_Hold::normalize( $request['hold_minutes'] ?? null ); if ( is_wp_error( $minutes ) ) { return $minutes; }
+		$key = self::request_key( $request_id, 'on-cloud-wine-proposal-email' );
+		$intent = hash( 'sha256', wp_json_encode( array( $version, $revision, $expected_deadline, $recipient, $minutes ) ) );
+		$records = $order->get_meta( '_cart_cat_email_requests' );
+		$record = is_array( $records ) ? ( $records[ $key ] ?? array() ) : array();
+		$changed = static function () { return self::error( 'proposal_changed', 'This proposal changed. Review the latest recipient and deadline before sending.', 409 ); };
+		if ( $record && ! hash_equals( $record['intent'] ?? '', $intent ) ) { return $changed(); }
+		if ( 'accepted' === ( $record['state'] ?? '' ) ) { return compact( 'key', 'record', 'intent' ); }
+		if ( 'sending' === ( $record['state'] ?? '' ) ) {
+			return self::error( 'email_status_unavailable', 'This email attempt could not be verified. Check the email log before sending another.', 409 );
+		}
+		if ( 'cart_cat' !== $order->get_created_via() || 'shop_order' !== $order->get_type()
+			|| ! $order->has_status( 'pending' ) || $order->get_date_paid() || ! self::payment_email( $order )['accepted']
+			|| ! hash_equals( (string) $order->get_meta( '_cart_cat_version' ), $version )
+			|| ! hash_equals( (string) $order->get_meta( '_cart_cat_snapshot' ), Payments::fingerprint( $order ) ) ) {
+			return $changed();
+		}
+		$hold = Stock_Hold::details( $order );
+		if ( $record ) {
+			if ( ! hash_equals( $record['base_identity'], self::proposal_email_identity( $order ) )
+				|| $record['expires_at'] !== $hold['expires_at'] || $record['minutes'] !== $hold['minutes'] ) { return $changed(); }
+		} elseif ( ! hash_equals( self::proposal_email_revision( $order ), $revision ) || $expected_deadline !== $hold['expires_at'] ) {
+			return $changed();
+		}
+		return compact( 'key', 'record', 'intent' );
 	}
 	private static function email_request( $order, array $request ) {
 		if ( ! is_string( $request['version'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/', $request['version'] ) || ! is_string( $request['request_id'] ?? null ) || ! preg_match( '/^[a-zA-Z0-9-]{16,80}$/', $request['request_id'] ) ) { return self::error( 'email_request', 'Review the payment email and stock hold before sending.', 422 ); }
@@ -247,12 +391,18 @@ final class Orders {
 		if ( $record && ( $record['version'] !== $request['version'] || $record['minutes'] !== $minutes || ! hash_equals( $record['fingerprint'], $fingerprint ) ) ) { return self::error( 'email_request_changed', 'This email request already belongs to different order details or a different stock hold.', 409 ); }
 		return array( 'key' => $key, 'record' => $record );
 	}
-	private static function payment_email( $order ) {
+	private static function payment_email( $order, bool $native_uncertainty_only = false ) {
 		$record = $order->get_meta( '_cart_cat_payment_email' );
 		$version = (string) $order->get_meta( '_cart_cat_version' );
 		$accepted = is_array( $record ) && ! empty( $record['recipient'] ) && ! empty( $record['accepted_at'] ) && ! empty( $record['version'] ) && hash_equals( $version, (string) $record['version'] );
 		$uncertain = false;
-		foreach ( (array) $order->get_meta( '_cart_cat_email_requests' ) as $attempt ) { if ( is_array( $attempt ) && ( $attempt['version'] ?? '' ) === $version && 'sending' === ( $attempt['state'] ?? '' ) ) { $uncertain = true; break; } }
+		foreach ( (array) $order->get_meta( '_cart_cat_email_requests' ) as $attempt ) {
+			if ( is_array( $attempt ) && ( $attempt['version'] ?? '' ) === $version && 'sending' === ( $attempt['state'] ?? '' )
+				&& ( ! $native_uncertainty_only || isset( $attempt['intent'] ) ) ) {
+				$uncertain = true;
+				break;
+			}
+		}
 		return array( 'accepted' => $accepted, 'recipient' => $accepted ? (string) $record['recipient'] : '', 'accepted_at' => $accepted ? (string) $record['accepted_at'] : null, 'version' => $version, 'uncertain' => $uncertain );
 	}
 	public static function complete_free( int $id ) {
@@ -324,7 +474,8 @@ final class Orders {
 	private static function save_review( $order, array $quote ) {
 		$review = $quote;
 		foreach ( array_keys( $review ) as $key ) { if ( '_' === substr( $key, 0, 1 ) ) { unset( $review[ $key ] ); } }
-		$input = array_intersect_key( $quote['_input'], array_flip( array( 'customer', 'lines', 'discount', 'fulfillment', 'hold_minutes', 'order_notes', 'order_notes_visible', 'order_type' ) ) );
+		$input = array_intersect_key( $quote['_input'], array_flip( array( 'customer', 'lines', 'discount', 'fulfillment', 'hold_minutes', 'order_notes', 'order_notes_visible', 'staff_notes', 'customer_note', 'order_type' ) ) );
+		if ( ! empty( $input['fulfillment']['comp_shipping'] ) ) { $input['fulfillment']['rates'] = $quote['_chosen']; }
 		$input['customer'] = array_intersect_key( $quote['_customer'], array_flip( array( 'first_name', 'last_name', 'email', 'phone', 'billing', 'shipping' ) ) );
 		$input['lines'] = array_map( static function ( $line ) {
 			$stored = wc_clean( array_intersect_key( $line, array_flip( array( 'product_id', 'variation_id', 'quantity', 'attributes', 'price_override' ) ) ) );
@@ -337,10 +488,8 @@ final class Orders {
 			return $stored;
 		}, $input['lines'] );
 		$order->update_meta_data( '_cart_cat_input', $input );
-		$order->update_meta_data( '_pupel_order_type', $input['order_type'] );
-		$order->update_meta_data( '_cart_cat_order_notes', $input['order_notes'] );
-		$order->update_meta_data( '_cart_cat_order_notes_visible', ! empty( $input['order_notes_visible'] ) ? 'yes' : 'no' );
-		$order->set_customer_note( ! empty( $input['order_notes_visible'] ) ? $input['order_notes'] : '' );
+		Order_Type::set( $order, $input['order_type'] );
+		self::store_notes( $order, $input );
 		$order->update_meta_data( '_cart_cat_review', $review );
 		$order->update_meta_data( '_cart_cat_role_discount_names', self::role_discount_names( $quote ) );
 		$order->update_meta_data( '_cart_cat_case_discount_names', self::case_discount_names( $quote ) );
@@ -355,6 +504,29 @@ final class Orders {
 	}
 	private static function shipping_address( $order ) {
 		return array_merge( $order->get_address( 'shipping' ), array( 'email' => (string) $order->get_meta( '_shipping_email' ) ) );
+	}
+	private static function store_notes( $order, array $input ): void {
+		if ( Order_Notes::is_split( $input ) ) {
+			$order->update_meta_data( '_cart_cat_split_notes', 'yes' );
+			$order->update_meta_data( '_cart_cat_order_notes', $input['staff_notes'] );
+			$order->delete_meta_data( '_cart_cat_order_notes_visible' );
+			$order->set_customer_note( $input['customer_note'] );
+			return;
+		}
+		$order->delete_meta_data( '_cart_cat_split_notes' );
+		$order->update_meta_data( '_cart_cat_order_notes', $input['order_notes'] );
+		$order->update_meta_data( '_cart_cat_order_notes_visible', $input['order_notes_visible'] ? 'yes' : 'no' );
+		$order->set_customer_note( $input['order_notes_visible'] ? $input['order_notes'] : '' );
+	}
+	private static function stored_notes( $order, array $input ): array {
+		$staff = (string) $order->get_meta( '_cart_cat_order_notes' );
+		if ( Order_Notes::is_split( $input ) || 'yes' === $order->get_meta( '_cart_cat_split_notes' ) ) {
+			return array( 'staff_notes' => $staff, 'customer_note' => (string) $order->get_customer_note() );
+		}
+		return array(
+			'order_notes' => (string) ( $input['order_notes'] ?? $staff ),
+			'order_notes_visible' => isset( $input['order_notes_visible'] ) ? true === $input['order_notes_visible'] : 'yes' === $order->get_meta( '_cart_cat_order_notes_visible' ),
+		);
 	}
 	private static function editable_input( $order ) {
 		$input = $order->get_meta( '_cart_cat_input' );
@@ -374,9 +546,8 @@ final class Orders {
 			$input = array( 'lines' => $lines, 'discount' => $order->get_meta( '_cart_cat_discount' ) ?: array( 'type' => 'percent', 'amount' => 0, 'mode' => 'add' ), 'fulfillment' => array( 'type' => is_array( $tax_location ) && ! empty( $tax_location ) ? 'pickup' : 'shipping', 'rates' => $rates, 'heat_hold_choice' => (string) $order->get_meta( '_hhh_shipping_preference' ) ) );
 		}
 		$input['hold_minutes'] = isset( $input['hold_minutes'] ) ? (int) $input['hold_minutes'] : ( Stock_Hold::managed( $order ) ? Stock_Hold::details( $order )['minutes'] : Stock_Hold::config()['default_minutes'] );
-		$input['order_notes'] = isset( $input['order_notes'] ) ? (string) $input['order_notes'] : (string) $order->get_meta( '_cart_cat_order_notes' );
-		$input['order_notes_visible'] = isset( $input['order_notes_visible'] ) ? (bool) $input['order_notes_visible'] : 'yes' === $order->get_meta( '_cart_cat_order_notes_visible' );
-		$input['order_type'] = 'somminar' === $order->get_meta( '_pupel_order_type' ) ? 'somminar' : 'regular';
+		$input = array_replace( $input, self::stored_notes( $order, $input ) );
+		$input['order_type'] = Order_Type::current( $order );
 		$reference = Customers::reference_for_order( $order ); if ( is_wp_error( $reference ) ) { return $reference; }
 		$input['customer'] = array( 'reference' => $reference, 'first_name' => $order->get_billing_first_name(), 'last_name' => $order->get_billing_last_name(), 'email' => $order->get_billing_email(), 'phone' => $order->get_billing_phone(), 'billing' => $order->get_address( 'billing' ), 'shipping' => self::shipping_address( $order ) );
 		foreach ( $input['lines'] as &$line ) {
@@ -402,6 +573,8 @@ final class Orders {
 	private static function review( $order ) {
 		$review = $order->get_meta( '_cart_cat_review' );
 		if ( is_array( $review ) && isset( $review['customer'] ) ) {
+			// The stored review is a historical quote; show the current classification.
+			$review['order_type'] = Order_Type::current( $order );
 			if ( ! isset( $review['automatic_discounts'] ) && (float) ( $review['totals']['automatic_savings'] ?? 0 ) > 0 ) {
 				$role_names = array_filter( (array) $order->get_meta( '_cart_cat_role_discount_names' ) );
 				$case_names = array_filter( (array) $order->get_meta( '_cart_cat_case_discount_names' ) );
@@ -414,7 +587,7 @@ final class Orders {
 		$lines = array(); $subtotal = 0;
 		foreach ( $order->get_items() as $item ) { $subtotal += (float) $item->get_subtotal(); $lines[] = array( 'name' => $item->get_name(), 'quantity' => $item->get_quantity(), 'subtotal' => $item->get_subtotal(), 'total' => $item->get_total(), 'tax' => $item->get_total_tax(), 'automatic_savings' => '0.00', 'meta' => array() ); }
 		$sources = array(); if ( $order->get_customer_id() ) { $sources[] = 'woocommerce'; } if ( $order->get_meta( '_cart_cat_square_customer_id' ) ) { $sources[] = 'square'; }
-		return array( 'currency' => $order->get_currency(), 'lines' => $lines, 'totals' => array( 'subtotal' => wc_format_decimal( $subtotal, wc_get_price_decimals() ), 'automatic_savings' => '0.00', 'discount' => $order->get_discount_total(), 'shipping' => $order->get_shipping_total(), 'fees' => wc_format_decimal( array_sum( array_map( static function ( $item ) { return (float) $item->get_total(); }, $order->get_items( 'fee' ) ) ), wc_get_price_decimals() ), 'tax' => $order->get_total_tax(), 'total' => $order->get_total() ), 'customer' => array( 'name' => trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ), 'roles' => (array) $order->get_meta( '_cart_cat_pricing_roles' ), 'sources' => $sources ), 'rates' => array(), 'heat_hold' => array( 'required' => false, 'choices' => array(), 'choice' => (string) $order->get_meta( '_hhh_shipping_preference' ) ) );
+		return array( 'currency' => $order->get_currency(), 'order_type' => Order_Type::current( $order ), 'lines' => $lines, 'totals' => array( 'subtotal' => wc_format_decimal( $subtotal, wc_get_price_decimals() ), 'automatic_savings' => '0.00', 'discount' => $order->get_discount_total(), 'shipping' => $order->get_shipping_total(), 'fees' => wc_format_decimal( array_sum( array_map( static function ( $item ) { return (float) $item->get_total(); }, $order->get_items( 'fee' ) ) ), wc_get_price_decimals() ), 'tax' => $order->get_total_tax(), 'total' => $order->get_total() ), 'customer' => array( 'name' => trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ), 'roles' => (array) $order->get_meta( '_cart_cat_pricing_roles' ), 'sources' => $sources ), 'rates' => array(), 'heat_hold' => array( 'required' => false, 'choices' => array(), 'choice' => (string) $order->get_meta( '_hhh_shipping_preference' ) ) );
 	}
 	private static function role_discount_names( array $quote ) {
 		$names = array();
@@ -453,15 +626,27 @@ final class Orders {
 		if ( $names ) { $note .= ' Role discount was applied (' . implode( ', ', $names ) . ').'; }
 		$case_names = self::case_discount_names( $quote );
 		if ( $case_names ) { $note .= ' Case discount was applied (' . implode( ', ', $case_names ) . ').'; }
-		$manual_lines = count( array_filter( $quote['lines'], static function ( $line ) { return isset( $line['price_override'] ); } ) );
-		if ( $manual_lines ) {
-			$note .= ' ' . sprintf( _n( 'Manual pricing was set on %d product line.', 'Manual pricing was set on %d product lines.', $manual_lines, 'cart-cat' ), $manual_lines );
+		$manual_lines = array_filter( $quote['lines'], static function ( $line ) { return isset( $line['price_override'] ); } );
+		$manual_line_count = count( $manual_lines );
+		if ( $manual_line_count ) {
+			$note .= ' ' . sprintf( _n( 'Manual pricing was set on %d product line.', 'Manual pricing was set on %d product lines.', $manual_line_count, 'cart-cat' ), $manual_line_count );
+		}
+		if ( ! empty( $quote['shipping_comped'] ) ) {
+			$shipping = (float) $quote['shipping_original'] + (float) $quote['shipping_original_tax'];
+			$amount = html_entity_decode( wp_strip_all_tags( wc_price( $shipping, array( 'currency' => $quote['currency'] ) ) ), ENT_QUOTES );
+			$note .= ' Shipping was made complimentary (' . $amount . ' including any applicable shipping tax).';
 		}
 		$discount = $quote['_input']['discount'];
-		if ( (float) $discount['amount'] > 0 ) {
-			$amount = 'percent' === $discount['type'] ? wc_format_decimal( $discount['amount'] ) . '%' : html_entity_decode( wp_strip_all_tags( wc_price( $discount['amount'], array( 'currency' => $quote['currency'] ) ) ), ENT_QUOTES );
-			$note .= ' Manual discount was applied (' . $amount . ( 'replace' === $discount['mode'] ? ', replacing role pricing' : ( $names ? ', added to role pricing' : '' ) ) . ').';
+		if ( (float) $discount['amount'] <= 0 ) { return $note; }
+		foreach ( $manual_lines as $line ) {
+			if ( 'total' !== ( $line['price_override']['mode'] ?? '' ) ) { continue; }
+			$applied = $quote['_cart']->get_coupon_discount_amount( 'cart-cat-staff-discount', ! wc_prices_include_tax() );
+			if ( $applied <= 0 ) { return $note; }
+			if ( 'fixed' === $discount['type'] ) { $discount['amount'] = $applied; }
+			break;
 		}
+		$amount = 'percent' === $discount['type'] ? wc_format_decimal( $discount['amount'] ) . '%' : html_entity_decode( wp_strip_all_tags( wc_price( $discount['amount'], array( 'currency' => $quote['currency'] ) ) ), ENT_QUOTES );
+		$note .= ' Manual discount was applied (' . $amount . ( 'replace' === $discount['mode'] ? ', replacing role pricing' : ( $names ? ', added to role pricing' : '' ) ) . ').';
 		return $note;
 	}
 	private static function save_heat_hold( $order, array $quote ) {

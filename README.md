@@ -1,6 +1,6 @@
-# Cart Cat 0.1.15
+# Cart Cat 0.1.23
 
-Version 0.1.15 uses verified WooCommerce-to-Square customer links for saved cards and preserves the installed membership-authority integration. The customer implementation was compared with Stone Tower production on November 13, 2026. This repository also retains the SOMMinar order option from versions 0.1.13–0.1.14, which is absent from that production installation. See [Testing](docs/testing.md) for validation boundaries.
+The plugin source in `cart-cat/` was synchronized with the version 0.1.23 installation on Stone Tower production on December 8, 2026. Version 0.1.23 adds Form Orders with reusable order patterns, editable Order summary lines, separate Staff Notes and Note to customer, and a Regular/SOMMinar/Club order type. See `cart-cat/readme.txt` for the full changelog from 0.1.17 to 0.1.23, and [Testing](docs/testing.md) for validation boundaries. The runtime fixtures in `tests/` were written for 0.1.16 and have not been updated for these releases.
 
 Version 0.1.11 adds saved drafts, Google address search, optional UPS address validation, and separate shipping-recipient contacts with a scoped Shippo export bridge. The existing Square catalog itemization, taxes, postage, discounts and inventory coordination remain in place; see [Square itemization](docs/square-itemization.md).
 

@@ -5,6 +5,7 @@ final class Plugin {
 	public static function register() {
 		Admin::register();
 		Drafts::register();
+		Order_Patterns::register();
 		Shipping_Contact::register();
 		Catalog::register();
 		Payments::register();

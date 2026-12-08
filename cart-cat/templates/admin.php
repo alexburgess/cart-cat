@@ -3,12 +3,74 @@ defined( 'ABSPATH' ) || exit;
 ?>
 <div class="wrap cc-app" id="cart-cat-app">
 	<header class="cc-header">
-		<div><h1 class="cc-page-title"><span class="cc-heading-icon" aria-hidden="true"></span><?php esc_html_e( 'Cart Cat', 'cart-cat' ); ?></h1></div>
-		<div class="cc-header-actions"><button type="button" class="button" id="cc-open-drafts"><?php esc_html_e( 'Saved drafts', 'cart-cat' ); ?></button><span class="cc-badge cc-badge-neutral" id="cc-order-state"><?php esc_html_e( 'New order', 'cart-cat' ); ?></span></div>
+		<div>
+			<h1 class="cc-page-title"<?php if ( ! empty( $form_orders ) ) : ?> id="cc-form-patterns-heading" tabindex="-1"<?php endif; ?>><span class="cc-heading-icon" aria-hidden="true"></span><?php echo esc_html( ! empty( $form_orders ) ? __( 'Form Orders', 'cart-cat' ) : __( 'Cart Cat', 'cart-cat' ) ); ?></h1>
+			<?php if ( ! empty( $form_orders ) ) : ?>
+				<p class="cc-form-context" id="cc-form-context" hidden></p>
+			<?php endif; ?>
+		</div>
+		<div class="cc-header-actions">
+			<?php if ( ! empty( $form_orders ) ) : ?>
+				<button type="button" class="button" id="cc-form-open-patterns" hidden><?php esc_html_e( 'Order Patterns', 'cart-cat' ); ?></button>
+			<?php endif; ?>
+			<button type="button" class="button" id="cc-open-drafts"><?php esc_html_e( 'Saved drafts', 'cart-cat' ); ?></button><span class="cc-badge cc-badge-neutral" id="cc-order-state"><?php esc_html_e( 'New order', 'cart-cat' ); ?></span>
+		</div>
 	</header>
 	<noscript><div class="notice notice-error"><p><?php esc_html_e( 'Cart Cat needs JavaScript to calculate and create orders.', 'cart-cat' ); ?></p></div></noscript>
 	<div id="cc-global-message" class="cc-message" role="status" aria-live="polite" hidden></div>
-	<div class="cc-layout">
+	<?php if ( ! empty( $form_orders ) ) : ?>
+		<section id="cc-form-patterns" class="cc-card cc-form-patterns" aria-labelledby="cc-form-patterns-heading">
+			<div class="cc-section-heading cc-form-patterns-heading">
+				<button type="button" class="button button-primary" id="cc-form-new-pattern"><?php esc_html_e( 'New Order Pattern', 'cart-cat' ); ?></button>
+			</div>
+			<div id="cc-form-patterns-message" class="cc-message" role="status" aria-live="polite" hidden></div>
+			<div id="cc-form-patterns-list" aria-live="polite"></div>
+			<form id="cc-form-pattern-editor" class="cc-form-pattern-editor" aria-labelledby="cc-form-pattern-editor-heading" hidden>
+				<h2 id="cc-form-pattern-editor-heading" tabindex="-1"><?php esc_html_e( 'New Order Pattern', 'cart-cat' ); ?></h2>
+				<div class="cc-form-editor-layout">
+					<div class="cc-form-editor-fields">
+						<label class="cc-field" for="cc-form-pattern-name"><span><?php esc_html_e( 'Pattern name', 'cart-cat' ); ?></span><input type="text" id="cc-form-pattern-name" maxlength="160" autocomplete="off" data-1p-ignore="true" required /></label>
+						<div class="cc-fields">
+							<div class="cc-field">
+								<label for="cc-form-pattern-order-type"><?php esc_html_e( 'Order type', 'cart-cat' ); ?></label>
+								<select id="cc-form-pattern-order-type">
+									<?php foreach ( \Cart_Cat\Order_Type::labels() as $value => $label ) : ?>
+										<option value="<?php echo esc_attr( $value ); ?>"><?php echo esc_html( $label ); ?></option>
+									<?php endforeach; ?>
+								</select>
+							</div>
+							<div class="cc-field">
+								<label for="cc-form-pattern-fulfillment"><?php esc_html_e( 'Default fulfillment', 'cart-cat' ); ?></label>
+								<select id="cc-form-pattern-fulfillment"><option value="pickup"><?php esc_html_e( 'Pickup at the winery', 'cart-cat' ); ?></option><option value="shipping"><?php esc_html_e( 'Ship to the customer', 'cart-cat' ); ?></option></select>
+							</div>
+						</div>
+						<div class="cc-field">
+							<label for="cc-form-pattern-number-start"><?php esc_html_e( 'First printed number', 'cart-cat' ); ?></label>
+							<select id="cc-form-pattern-number-start" aria-describedby="cc-form-numbering-help"><option value="1">1</option><option value="0">0</option></select>
+						</div>
+						<p class="cc-help" id="cc-form-numbering-help"><?php esc_html_e( 'Number keys match the printed form through 9. Item 10 uses A, item 11 uses B, and so on.', 'cart-cat' ); ?></p>
+						<div class="cc-form-pattern-search">
+							<label for="cc-form-pattern-search"><?php esc_html_e( 'Find a product', 'cart-cat' ); ?></label>
+							<input type="search" id="cc-form-pattern-search" class="cc-search" placeholder="<?php esc_attr_e( 'Search product name or SKU', 'cart-cat' ); ?>" autocomplete="off" data-1p-ignore="true" aria-controls="cc-form-pattern-results" />
+							<p class="cc-help" id="cc-form-pattern-search-status" role="status" aria-live="polite"></p>
+							<div id="cc-form-pattern-results" class="cc-search-results" hidden></div>
+						</div>
+					</div>
+					<section class="cc-form-editor-order" aria-labelledby="cc-form-pattern-items-heading">
+						<h3 id="cc-form-pattern-items-heading"><?php esc_html_e( 'Form product order', 'cart-cat' ); ?></h3>
+						<p class="cc-help" id="cc-form-reorder-help"><?php esc_html_e( 'Drag a handle to reorder. You can also select two handles or use the up and down arrow keys on a focused handle.', 'cart-cat' ); ?></p>
+						<div id="cc-form-pattern-items"></div>
+						<p class="cc-screen-reader" id="cc-form-reorder-status" role="status"></p>
+					</section>
+				</div>
+				<div class="cc-actions">
+					<button type="submit" class="button button-primary" id="cc-form-save-pattern"><?php esc_html_e( 'Save pattern', 'cart-cat' ); ?></button>
+					<button type="button" class="button" id="cc-form-cancel-pattern"><?php esc_html_e( 'Cancel', 'cart-cat' ); ?></button>
+				</div>
+			</form>
+		</section>
+	<?php endif; ?>
+	<div class="cc-layout" id="cc-order-layout" <?php if ( ! empty( $form_orders ) ) : ?>hidden<?php endif; ?>>
 		<main class="cc-main">
 			<fieldset id="cc-builder" class="cc-builder">
 				<legend class="screen-reader-text"><?php esc_html_e( 'Customer order details', 'cart-cat' ); ?></legend>
@@ -32,12 +94,21 @@ defined( 'ABSPATH' ) || exit;
 				</section>
 				<section class="cc-card" aria-labelledby="cc-products-heading">
 					<div class="cc-section-heading"><h2 id="cc-products-heading"><span class="cc-step" aria-hidden="true">2</span><?php esc_html_e( 'Products', 'cart-cat' ); ?></h2><span class="cc-muted" id="cc-item-count"><?php esc_html_e( '0 items', 'cart-cat' ); ?></span></div>
-					<label for="cc-product-search"><?php esc_html_e( 'Add products from the store', 'cart-cat' ); ?></label>
+					<?php if ( ! empty( $form_orders ) ) : ?>
+						<section class="cc-form-products" id="cc-form-products" aria-labelledby="cc-form-products-heading" hidden>
+							<div class="cc-form-product-heading">
+								<h3 id="cc-form-products-heading"><?php esc_html_e( 'Products on this form', 'cart-cat' ); ?></h3>
+								<p class="cc-help" id="cc-form-shortcut-help"><?php esc_html_e( 'Click a product or press its key to add one.', 'cart-cat' ); ?></p>
+							</div>
+							<div id="cc-form-product-grid" class="cc-form-product-grid" aria-describedby="cc-form-shortcut-help"></div>
+							<p id="cc-form-product-status" class="cc-help cc-form-product-status" role="status" aria-live="polite"></p>
+						</section>
+					<?php endif; ?>
+					<label for="cc-product-search"><?php echo esc_html( ! empty( $form_orders ) ? __( 'Find other products', 'cart-cat' ) : __( 'Add products from the store', 'cart-cat' ) ); ?></label>
 					<input id="cc-product-search" class="cc-search" type="search" placeholder="<?php esc_attr_e( 'Search product name or SKU', 'cart-cat' ); ?>" autocomplete="off" data-1p-ignore="true" aria-controls="cc-product-results" />
 					<p class="cc-help" id="cc-product-search-status" role="status"><?php esc_html_e( 'Ticket products are excluded.', 'cart-cat' ); ?></p>
 					<div id="cc-product-results" class="cc-search-results" hidden></div>
 					<div id="cc-product-config" class="cc-product-config" hidden></div>
-					<div id="cc-lines"><div class="cc-empty"><span class="dashicons dashicons-cart" aria-hidden="true"></span><p><?php esc_html_e( 'Add a product to start the order.', 'cart-cat' ); ?></p></div></div>
 					<div class="cc-discount-details"><button type="button" id="cc-toggle-discount" class="button cc-disclosure-button" aria-expanded="false" aria-controls="cc-discount-panel"><?php esc_html_e( 'Add discount', 'cart-cat' ); ?></button><div id="cc-discount-panel" hidden>
 						<div class="cc-discount-controls">
 							<label class="cc-field" for="cc-discount-type"><span><?php esc_html_e( 'Discount type', 'cart-cat' ); ?></span><select id="cc-discount-type"><option value="percent"><?php esc_html_e( 'Percentage (%)', 'cart-cat' ); ?></option><option value="fixed"><?php esc_html_e( 'Fixed amount', 'cart-cat' ); ?></option></select></label>
@@ -54,34 +125,56 @@ defined( 'ABSPATH' ) || exit;
 						<label class="cc-choice"><input type="radio" name="cc-fulfillment" value="pickup" checked /><span><strong><?php esc_html_e( 'Pickup at the winery', 'cart-cat' ); ?></strong><small><?php esc_html_e( 'Local pickup · Virginia tax', 'cart-cat' ); ?></small></span></label>
 						<label class="cc-choice"><input type="radio" name="cc-fulfillment" value="shipping" /><span><strong><?php esc_html_e( 'Ship to the customer', 'cart-cat' ); ?></strong><small><?php esc_html_e( 'Store shipping rates and tax', 'cart-cat' ); ?></small></span></label>
 					</div>
-					<label class="cc-checkbox cc-somminar-pill" for="cc-somminar-order"><input type="checkbox" id="cc-somminar-order" name="somminar_order" /><span class="cc-icon cc-icon-graduation-cap fad fa-graduation-cap" aria-hidden="true"></span><span><?php esc_html_e( 'SOMMinar Order', 'cart-cat' ); ?></span></label>
+					<div class="cc-fields cc-order-type"><label class="cc-field" for="cc-order-type">
+						<span><?php esc_html_e( 'Order type', 'cart-cat' ); ?></span>
+						<select id="cc-order-type" name="order_type">
+							<?php foreach ( \Cart_Cat\Order_Type::labels() as $value => $label ) : ?>
+								<option value="<?php echo esc_attr( $value ); ?>"><?php echo esc_html( $label ); ?></option>
+							<?php endforeach; ?>
+						</select>
+					</label></div>
 					<div id="cc-shipping-panel" hidden><div class="cc-subheading"><h3><?php esc_html_e( 'Shipping address', 'cart-cat' ); ?></h3><button id="cc-copy-billing" type="button" class="button-link"><?php esc_html_e( 'Copy billing details', 'cart-cat' ); ?></button></div><p class="cc-help"><?php esc_html_e( 'Enter the recipient’s email and phone, even when shipping to someone other than the purchaser. Payment emails go to the purchaser.', 'cart-cat' ); ?></p><div id="cc-shipping-fields" class="cc-fields"></div>
 						<div class="cc-ups-validation"><button id="cc-validate-ups" type="button" class="button" aria-describedby="cc-ups-help cc-ups-status"><?php esc_html_e( 'Validate with UPS', 'cart-cat' ); ?></button><p id="cc-ups-help" class="cc-help"><?php esc_html_e( 'Optional: check this address with UPS and review any suggested corrections.', 'cart-cat' ); ?></p><div id="cc-ups-status" class="cc-message" role="status" aria-live="polite" hidden></div><div id="cc-ups-candidates"></div></div>
 					</div>
 					<div id="cc-rates" aria-live="polite"></div>
+					<label id="cc-comp-shipping-option" class="cc-checkbox cc-comp-shipping" for="cc-comp-shipping" hidden><input id="cc-comp-shipping" type="checkbox" /><span><?php esc_html_e( 'Comp shipping', 'cart-cat' ); ?></span></label>
 					<div id="cc-heat-hold" hidden></div>
 				</section>
 				<section class="cc-card cc-order-notes" aria-labelledby="cc-order-notes-heading">
 					<div class="cc-section-heading"><h2 id="cc-order-notes-heading"><?php esc_html_e( 'Order notes', 'cart-cat' ); ?></h2></div>
-					<label class="cc-field" for="cc-order-notes"><span><?php esc_html_e( 'Order notes', 'cart-cat' ); ?></span><textarea id="cc-order-notes" rows="3" maxlength="2000" autocomplete="off" data-1p-ignore="true" aria-describedby="cc-order-notes-help"></textarea></label>
-					<label class="cc-checkbox" for="cc-order-notes-visible"><input type="checkbox" id="cc-order-notes-visible" name="order_notes_visible" aria-describedby="cc-order-notes-help" /><span><?php esc_html_e( 'Show these notes to the customer', 'cart-cat' ); ?></span></label>
-					<p class="cc-help" id="cc-order-notes-help"><?php esc_html_e( 'Notes are internal unless selected above. Customer-visible notes appear in order emails, order details, and the payment page.', 'cart-cat' ); ?></p>
+					<div class="cc-fields">
+						<div class="cc-field">
+							<label for="cc-staff-notes"><?php esc_html_e( 'Staff Notes', 'cart-cat' ); ?></label>
+							<textarea id="cc-staff-notes" rows="3" maxlength="2000" autocomplete="off" data-1p-ignore="true" aria-describedby="cc-staff-notes-help"></textarea>
+							<p class="cc-help" id="cc-staff-notes-help"><?php esc_html_e( 'Visible to staff only.', 'cart-cat' ); ?></p>
+						</div>
+						<div class="cc-field">
+							<label for="cc-customer-note"><?php esc_html_e( 'Note to customer', 'cart-cat' ); ?></label>
+							<textarea id="cc-customer-note" rows="3" maxlength="2000" autocomplete="off" data-1p-ignore="true" aria-describedby="cc-customer-note-help"></textarea>
+							<p class="cc-help" id="cc-customer-note-help"><?php esc_html_e( 'Appears in the customer’s order emails, order details, and payment page.', 'cart-cat' ); ?></p>
+						</div>
+					</div>
 				</section>
 			</fieldset>
 			<section id="cc-payment-panel" class="cc-card" aria-labelledby="cc-payment-heading" hidden><button id="cc-back-to-details" aria-describedby="cc-edit-status" type="button" class="button cc-back-button"><?php esc_html_e( 'Back to order details', 'cart-cat' ); ?></button><p id="cc-edit-status" class="cc-help" role="status" hidden></p><div class="cc-section-heading"><h2 id="cc-payment-heading" tabindex="-1"><span class="cc-step" aria-hidden="true">4</span><?php esc_html_e( 'Complete the order', 'cart-cat' ); ?></h2></div><div id="cc-payment-review" class="cc-payment-review"></div><div id="cc-payment-content"></div><div id="cc-payment-message" class="cc-message" role="status" aria-live="polite" hidden></div></section>
 		</main>
-		<aside class="cc-summary" aria-labelledby="cc-summary-heading">
+		<aside class="cc-summary" id="cc-summary" aria-labelledby="cc-summary-heading">
 			<section class="cc-card cc-summary-card"><div class="cc-section-heading"><h2 id="cc-summary-heading"><?php esc_html_e( 'Order summary', 'cart-cat' ); ?></h2><span class="cc-dot" id="cc-quote-dot" aria-hidden="true"></span></div>
 				<p class="cc-help" id="cc-quote-status" role="status"><?php esc_html_e( 'Add products to calculate totals.', 'cart-cat' ); ?></p>
-				<div id="cc-summary-customer" class="cc-summary-customer"></div><dl id="cc-totals" class="cc-totals"><div><dt><?php esc_html_e( 'Subtotal', 'cart-cat' ); ?></dt><dd>—</dd></div><div><dt><?php esc_html_e( 'Shipping', 'cart-cat' ); ?></dt><dd>—</dd></div><div><dt><?php esc_html_e( 'Tax', 'cart-cat' ); ?></dt><dd>—</dd></div><div class="cc-total"><dt><?php esc_html_e( 'Total', 'cart-cat' ); ?></dt><dd>—</dd></div></dl>
+				<div id="cc-summary-customer" class="cc-summary-customer"></div>
+				<fieldset id="cc-summary-items" class="cc-summary-items">
+					<legend class="cc-screen-reader"><?php esc_html_e( 'Order items', 'cart-cat' ); ?></legend>
+					<div id="cc-lines"><div class="cc-empty"><span class="dashicons dashicons-cart" aria-hidden="true"></span><p><?php esc_html_e( 'Add a product to start the order.', 'cart-cat' ); ?></p></div></div>
+				</fieldset>
+				<dl id="cc-totals" class="cc-totals"><div><dt><?php esc_html_e( 'Subtotal', 'cart-cat' ); ?></dt><dd>—</dd></div><div><dt><?php esc_html_e( 'Shipping', 'cart-cat' ); ?></dt><dd>—</dd></div><div><dt><?php esc_html_e( 'Tax', 'cart-cat' ); ?></dt><dd>—</dd></div><div class="cc-total"><dt><?php esc_html_e( 'Total', 'cart-cat' ); ?></dt><dd>—</dd></div></dl>
 				<div id="cc-quote-notices" class="cc-quote-notices" aria-live="polite"></div>
-				<button type="button" class="button button-primary button-hero cc-primary" id="cc-create-order" disabled><?php esc_html_e( 'Prepare order', 'cart-cat' ); ?></button><p id="cc-prepare-help" class="cc-help cc-summary-help"><?php esc_html_e( 'Next: email a payment link or take payment.', 'cart-cat' ); ?></p>
-				<div id="cc-order-links" hidden></div>
+				<p id="cc-prepare-help" class="cc-help cc-summary-help"><?php esc_html_e( 'Next: email a payment link or take payment.', 'cart-cat' ); ?></p>
+				<button type="button" class="button button-primary button-hero cc-primary" id="cc-create-order" aria-describedby="cc-prepare-help" disabled><?php esc_html_e( 'Prepare order', 'cart-cat' ); ?></button>
 				<div id="cc-draft-controls" class="cc-draft-controls">
-					<label class="cc-field" for="cc-draft-title"><span><?php esc_html_e( 'Draft name (optional)', 'cart-cat' ); ?></span><input id="cc-draft-title" type="text" maxlength="160" autocomplete="off" data-1p-ignore="true" placeholder="<?php esc_attr_e( 'Customer or occasion', 'cart-cat' ); ?>" /></label>
-					<div class="cc-actions"><button type="button" class="button" id="cc-save-draft"><?php esc_html_e( 'Save as draft', 'cart-cat' ); ?></button><button type="button" class="button-link" id="cc-new-draft" hidden><?php esc_html_e( 'Start a new draft', 'cart-cat' ); ?></button></div>
-					<p id="cc-draft-status" class="cc-help" role="status" aria-live="polite"><?php esc_html_e( 'Save unfinished details for later. Stock is reserved only when you prepare the order.', 'cart-cat' ); ?></p>
+					<div class="cc-actions"><button type="button" class="button" id="cc-save-draft" aria-haspopup="dialog" aria-controls="cc-draft-name-dialog"><?php esc_html_e( 'Save as draft', 'cart-cat' ); ?></button><button type="button" class="button-link" id="cc-new-draft" hidden><?php esc_html_e( 'Start a new draft', 'cart-cat' ); ?></button></div>
+					<p id="cc-draft-status" class="cc-help" role="status" aria-live="polite"></p>
 				</div>
+				<div id="cc-order-links" hidden></div>
 			</section>
 			<p class="cc-footnote"><?php esc_html_e( 'Prices, discounts, shipping and tax are calculated by your WooCommerce store.', 'cart-cat' ); ?></p>
 		</aside>
@@ -96,6 +189,13 @@ defined( 'ABSPATH' ) || exit;
 			</div>
 			<p class="cc-help" id="cc-item-price-help"></p>
 			<div class="cc-actions"><button type="submit" class="button button-primary"><?php esc_html_e( 'Apply', 'cart-cat' ); ?></button><button type="button" class="button" id="cc-item-price-reset"><?php esc_html_e( 'Reset price', 'cart-cat' ); ?></button><button type="button" class="button" id="cc-item-price-cancel"><?php esc_html_e( 'Cancel', 'cart-cat' ); ?></button></div>
+		</form>
+	</dialog>
+	<dialog id="cc-draft-name-dialog" class="cc-email-dialog cc-draft-name-dialog" aria-labelledby="cc-draft-name-heading">
+		<h2 id="cc-draft-name-heading"><?php esc_html_e( 'Save as draft', 'cart-cat' ); ?></h2>
+		<form method="dialog" id="cc-draft-name-form">
+			<label class="cc-field" for="cc-draft-title"><span><?php esc_html_e( 'Draft name (optional)', 'cart-cat' ); ?></span><input id="cc-draft-title" type="text" maxlength="160" autocomplete="off" data-1p-ignore="true" placeholder="<?php esc_attr_e( 'Customer or occasion', 'cart-cat' ); ?>" /></label>
+			<div class="cc-actions"><button type="button" class="button" id="cc-cancel-draft-name"><?php esc_html_e( 'Cancel', 'cart-cat' ); ?></button><button type="submit" class="button button-primary" id="cc-confirm-save-draft"><?php esc_html_e( 'Save draft', 'cart-cat' ); ?></button></div>
 		</form>
 	</dialog>
 	<dialog id="cc-drafts-dialog" class="cc-email-dialog cc-drafts-dialog" aria-labelledby="cc-drafts-heading">
@@ -133,6 +233,6 @@ defined( 'ABSPATH' ) || exit;
 		<h2 id="cc-email-dialog-title" tabindex="-1"><?php esc_html_e( 'Payment email sent', 'cart-cat' ); ?></h2>
 		<p id="cc-email-dialog-description"></p>
 		<p class="cc-email-pending"><?php esc_html_e( 'Awaiting customer payment', 'cart-cat' ); ?></p>
-		<div class="cc-actions"><a id="cc-email-view-order" class="button button-primary"><?php esc_html_e( 'View order in WooCommerce', 'cart-cat' ); ?></a><button type="button" id="cc-email-new-order" data-new-order class="button"><?php esc_html_e( 'New Cart Cat order', 'cart-cat' ); ?></button></div>
+		<div class="cc-actions"><a id="cc-email-view-order" class="button button-primary"><?php esc_html_e( 'View order in WooCommerce', 'cart-cat' ); ?></a><button type="button" id="cc-email-new-order" data-new-order class="button"><?php echo esc_html( ! empty( $form_orders ) ? __( 'Next form', 'cart-cat' ) : __( 'New Cart Cat order', 'cart-cat' ) ); ?></button></div>
 	</dialog>
 </div>

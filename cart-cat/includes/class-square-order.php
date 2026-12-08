@@ -107,6 +107,8 @@ final class Square_Order {
         }
         foreach ($order->get_items(array('line_item', 'shipping', 'fee')) as $item_id => $item) {
             $kind = $item->get_type(); $net = self::cents($item->get_total());
+            // Woo retains the carrier service for fulfillment. A comped service contributes no Square charge.
+            if ($kind === 'shipping' && (float) $item->get_total() === 0.0 && empty($item->get_taxes()['total']) && $item->get_meta(Quote::SHIPPING_COMPED_META) === 'yes') { continue; }
             $uid = 'woo-' . $kind . '-' . $item_id;
             $component = array('kind' => $kind, 'net' => $net, 'parts' => array(), 'taxes' => array());
             if ($kind === 'line_item') {

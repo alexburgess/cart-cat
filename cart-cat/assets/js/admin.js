@@ -10,9 +10,12 @@
 		paymentChecking: false, paymentController: null, paymentMounting: false, paymentPoll: null,
 		draft: null, draftBusy: false, draftError: false, pendingDraft: null, savedDraftFingerprint: '', draftPage: 1, draftPages: 1, navigating: false,
 		upsValidation: { generation: 0, busy: false, snapshot: '', notice: '', tone: '' },
-		cards: [], configProduct: null, priceEditor: null, quoteTimer: null, searchTimers: {}, requests: {},
+		cards: [], productConfigLoading: false, priceEditor: null, quoteTimer: null, searchTimers: {}, requests: {},
 	};
 	const catalog = typeof window.CartCatCatalog?.create === 'function' ? window.CartCatCatalog.create(api) : null;
+	const formPage = Boolean($('cc-form-patterns'));
+	const formProducts = { queue: [], busy: false, details: new Map() };
+	let formOrders;
 	const holdDefault = Number.isInteger(Number(config.hold?.default_minutes)) && Number(config.hold.default_minutes) > 0 ? Number(config.hold.default_minutes) : 60;
 	const holdSteps = [...new Set([...(config.hold?.steps || []), holdDefault].map(Number).filter((minutes) => Number.isInteger(minutes) && minutes > 0))].sort((a, b) => a - b);
 	const money = (value, currency, decimals) => {
@@ -87,7 +90,7 @@
 		(roles || []).forEach((role) => group.append(el('span', { class: 'cc-badge cc-badge-role' }, typeof role === 'object' ? role.label || role.name || '' : String(role).replace(/_/g, ' '))));
 		return group;
 	}
-	async function api(path, data, signal) {
+	async function api(path, data, signal, method = data === undefined ? 'GET' : 'POST') {
 		const endpoint = new URL(config.restUrl, window.location.href);
 		const separator = path.indexOf('?');
 		const route = separator < 0 ? path : path.slice(0, separator);
@@ -95,7 +98,7 @@
 		else endpoint.pathname = `${endpoint.pathname.replace(/\/$/, '')}/${route}`;
 		if (separator >= 0) new URLSearchParams(path.slice(separator + 1)).forEach((value, key) => endpoint.searchParams.set(key, value));
 		const response = await fetch(endpoint.href, {
-			method: data === undefined ? 'GET' : 'POST', credentials: 'same-origin',
+			method, credentials: 'same-origin',
 			headers: { 'X-WP-Nonce': config.nonce, 'Content-Type': 'application/json' },
 			body: data === undefined ? undefined : JSON.stringify(data), signal,
 		});
@@ -110,13 +113,18 @@
 		}
 		return result;
 	}
-	function newOrderUrl() {
+	function newOrderUrl(patternId = formOrders?.activeId(), useFormPage = formPage) {
 		const url = new URL(window.location.href);
 		url.search = ''; url.hash = '';
-		url.searchParams.set('page', 'cart-cat');
+		url.searchParams.set('page', useFormPage ? 'cart-cat-form-orders' : 'cart-cat');
+		if (useFormPage && patternId) url.searchParams.set('cc_pattern', patternId);
 		return url.href;
 	}
-	function resetBlocked() { return Boolean(state.orderLoading || state.preparing || state.pendingCreate || state.paymentBusy || state.paymentChecking || state.emailBusy || state.paymentMounting || state.draftBusy || state.pendingDraft); }
+	function activeUrlPattern() {
+		const id = Number(new URL(window.location.href).searchParams.get('cc_pattern'));
+		return Number.isSafeInteger(id) && id > 0 ? id : null;
+	}
+	function resetBlocked() { return Boolean(state.orderLoading || state.preparing || state.pendingCreate || state.paymentBusy || state.paymentChecking || state.emailBusy || state.paymentMounting || state.draftBusy || state.pendingDraft || formProducts.busy); }
 	function syncNewOrderControls() {
 		syncDraftControls();
 		syncUPSValidation();
@@ -130,7 +138,7 @@
 		window.location.assign(newOrderUrl());
 	}
 	function newOrderButton() {
-		const control = button('New Cart Cat order', startNewOrder);
+		const control = button(formPage ? 'Next form' : 'New Cart Cat order', startNewOrder);
 		control.setAttribute('data-new-order', '');
 		control.disabled = resetBlocked();
 		return control;
@@ -142,26 +150,39 @@
 		return controller;
 	}
 	function activeRequest(name, controller) { return state.requests[name] === controller && !controller.signal.aborted; }
-	function draftFingerprint() { return JSON.stringify({ input: getInput(), title: $('cc-draft-title').value.trim() }); }
+	function draftFingerprint() { return JSON.stringify(getInput()); }
 	function draftDirty() { return !state.order && Boolean(state.savedDraftFingerprint) && draftFingerprint() !== state.savedDraftFingerprint; }
 	function confirmLeaveDraft() { return !draftDirty() || window.confirm('You have unsaved changes. Leave them and load another order? Save as draft first to keep them.'); }
+	function canSaveDraft() {
+		return !(state.order || state.orderLoading || state.editingOrder || state.preparing || state.pendingCreate || state.draftBusy || state.customerLoading || formProducts.busy);
+	}
 	function syncDraftControls() {
+		formOrders?.sync();
 		const busy = resetBlocked() || state.customerLoading;
 		$('cc-open-drafts').disabled = busy;
 		$('cc-draft-controls').hidden = Boolean(state.order || state.editingOrder || state.orderLoading);
-		$('cc-save-draft').disabled = Boolean(state.orderLoading || state.draftBusy || state.preparing || state.pendingCreate || state.customerLoading || state.order || state.editingOrder);
-		$('cc-save-draft').textContent = state.draftBusy ? 'Saving…' : state.pendingDraft ? 'Retry saving draft' : state.draft ? 'Save draft' : 'Save as draft';
-		$('cc-draft-title').disabled = busy;
+		$('cc-save-draft').disabled = !canSaveDraft();
+		$('cc-save-draft').textContent = state.draftBusy ? 'Saving…' : state.pendingDraft ? 'Retry saving draft' : 'Save as draft';
 		$('cc-new-draft').hidden = !state.draft;
 		$('cc-new-draft').disabled = busy;
 		if (state.draft && !state.draftBusy && !state.pendingDraft && !state.draftError && draftDirty()) $('cc-draft-status').textContent = 'Unsaved changes. Save this draft to keep them.';
 	}
-	async function saveDraft() {
-		if (state.order || state.orderLoading || state.editingOrder || state.preparing || state.pendingCreate || state.draftBusy || state.customerLoading) return;
+	function openDraftName() {
+		if (!canSaveDraft()) return;
+		if (state.pendingDraft) { saveDraft(); return; }
+		const title = $('cc-draft-title');
+		if (!state.draftError) title.value = state.draft?.title || '';
+		$('cc-draft-name-dialog').showModal();
+		title.focus();
+		title.select();
+	}
+	async function saveDraft(title = '') {
+		if (!canSaveDraft()) return;
 		if (!state.pendingDraft) {
 			const input = getInput();
 			input.lines = input.lines.map((line, index) => ({ ...line, name: state.lines[index].name, meta: state.lines[index].meta || [] }));
-			state.pendingDraft = { input, title: $('cc-draft-title').value.trim(), request_id: uid(), ...(state.draft ? { version: state.draft.version } : {}) };
+			const patternId = formOrders?.activeId();
+			state.pendingDraft = { input, title, request_id: uid(), ...(state.draft ? { version: state.draft.version } : {}), ...(patternId ? { order_pattern_id: patternId } : {}) };
 		}
 		state.draftBusy = true; state.draftError = false;
 		clearTimeout(state.quoteTimer); state.requests.quote?.abort(); state.pendingQuoteInput = '';
@@ -174,7 +195,6 @@
 			state.draft = draft;
 			state.pendingDraft = null;
 			if (draft.input?.customer) state.customer.reference = draft.input.customer.reference;
-			$('cc-draft-title').value = draft.title || '';
 			state.savedDraftFingerprint = draftFingerprint();
 			const url = new URL(window.location.href);
 			url.searchParams.delete('cc_order'); url.searchParams.set('cc_draft', draft.draft_id);
@@ -244,25 +264,34 @@
 		try {
 			const draft = await api(`drafts/${id}`);
 			if (!draft?.draft_id || !draft.input) throw new Error('This draft could not be loaded.');
+			const patternId = draft.order_pattern_id || null;
+			const draftUrl = new URL(newOrderUrl(patternId, Boolean(patternId)));
 			if (draft.order_id && draft.state === 'prepared') {
-				const url = new URL(newOrderUrl()); url.searchParams.set('cc_order', draft.order_id);
-				state.navigating = true; window.location.assign(url.href); return;
+				draftUrl.searchParams.set('cc_order', draft.order_id);
+				state.navigating = true; window.location.assign(draftUrl.href); return;
 			}
 			if (draft.can_edit === false || draft.state !== 'draft') throw Object.assign(new Error(draft.prepare_error?.message || draft.prepare_error || 'This draft is being prepared. Reopen it after the current request finishes.'), { data: { edit_url: draft.edit_url } });
+			if ((!initial && (formPage || patternId)) || Boolean(patternId) !== formPage || (patternId && patternId !== activeUrlPattern())) {
+				draftUrl.searchParams.set('cc_draft', draft.draft_id);
+				if (draftUrl.href !== window.location.href) {
+					state.navigating = true; window.location.assign(draftUrl.href); return;
+				}
+			}
 			Object.values(state.requests).forEach((request) => request.abort());
 			Object.values(state.searchTimers).forEach(clearTimeout);
 			clearTimeout(state.paymentPoll);
 			await state.paymentController?.destroy().catch(() => {}); state.paymentController = null;
 			state.order = null; state.editingOrder = null; state.draft = draft; state.customerLoading = false; state.draftError = false;
+			state.productConfigLoading = false;
 			state.emailSent = false; state.pendingEmail = null; state.emailStatusUncertain = false;
 			state.quote = null; state.quoteInput = ''; state.quotePayload = null; state.pendingQuoteInput = '';
 			clearQuote();
 			hydrateOrder(draft);
-			$('cc-draft-title').value = draft.title || '';
 			['cc-customer-results', 'cc-product-results', 'cc-product-config'].forEach((key) => { $(key).replaceChildren(); $(key).hidden = true; });
 			$('cc-customer-search').value = ''; $('cc-product-search').value = '';
 			$('cc-customer-search-status').textContent = draft.warning || 'Saved customer details restored. Current pricing and availability will be checked.';
-			$('cc-builder').hidden = false; $('cc-payment-panel').hidden = true;
+			$('cc-product-search-status').textContent = 'Ticket products are excluded.';
+			showPaymentPanel(false);
 			$('cc-create-order').hidden = false; $('cc-create-order').textContent = 'Prepare order';
 			$('cc-prepare-help').hidden = false; $('cc-prepare-help').textContent = 'Next: email a payment link or take payment.';
 			$('cc-order-links').hidden = true; $('cc-order-state').textContent = `Draft #${draft.draft_id}`;
@@ -469,16 +498,23 @@
 		customer.shipping = addressValues('shipping');
 		const rates = {};
 		$('cc-rates').querySelectorAll('input:checked').forEach((node) => { rates[node.dataset.package] = node.value; });
+		const fulfillment = root.querySelector('[name="cc-fulfillment"]:checked').value;
 		return {
 			customer,
 			hold_minutes: Number(state.editingOrder?.hold?.minutes ?? state.editingOrder?.input?.hold_minutes ?? state.draft?.input?.hold_minutes ?? holdDefault),
-			order_type: $('cc-somminar-order').checked ? 'somminar' : 'regular',
-			order_notes: $('cc-order-notes').value,
-			order_notes_visible: $('cc-order-notes-visible').checked,
+			order_type: $('cc-order-type').value,
+			staff_notes: $('cc-staff-notes').value,
+			customer_note: $('cc-customer-note').value,
 			lines: state.lines.map((line) => ({ product_id: line.product_id, variation_id: line.variation_id || 0, quantity: line.quantity, addons: line.addons || {}, attributes: line.attributes || {}, ...(line.price_override ? { price_override: line.price_override } : {}) })),
 			discount: { type: $('cc-discount-type').value, amount: $('cc-discount-amount').value || '0', mode: root.querySelector('[name="cc-discount-mode"]:checked').value },
-			fulfillment: { type: root.querySelector('[name="cc-fulfillment"]:checked').value, rates, heat_hold_choice: root.querySelector('[name="cc-heat-choice"]:checked')?.value || '' },
+			fulfillment: { type: fulfillment, rates, heat_hold_choice: root.querySelector('[name="cc-heat-choice"]:checked')?.value || '', ...(fulfillment === 'shipping' && $('cc-comp-shipping').checked ? { comp_shipping: true } : {}) },
 		};
+	}
+	function showFulfillment(type, compShipping = false) {
+		const shipping = type === 'shipping';
+		$('cc-shipping-panel').hidden = !shipping;
+		$('cc-comp-shipping-option').hidden = !shipping;
+		$('cc-comp-shipping').checked = shipping && compShipping === true;
 	}
 	function changed() {
 		syncUPSValidation();
@@ -497,6 +533,7 @@
 		state.quotePayload = null;
 		state.pendingQuoteInput = state.lines.length && !state.customerLoading ? fingerprint : '';
 		state.requests.quote?.abort();
+		syncItemPriceFields();
 		$('cc-create-order').disabled = true;
 		$('cc-quote-dot').className = 'cc-dot';
 		$('cc-quote-status').textContent = state.lines.length ? 'Updating totals…' : 'Add products to calculate totals.';
@@ -507,7 +544,10 @@
 	}
 	function markTotalsPending(failed = false) {
 		$('cc-totals').querySelectorAll('[data-total-label]').forEach((row) => {
-			if (row.dataset.totalLabel === 'Shipping' && getInput().fulfillment.type === 'shipping') row.querySelector('dd').textContent = failed ? 'Not available' : 'Calculating…';
+			if (row.dataset.totalLabel === 'Shipping') {
+				row.querySelector('dt').textContent = 'Shipping';
+				if (getInput().fulfillment.type === 'shipping') row.querySelector('dd').textContent = failed ? 'Not available' : 'Calculating…';
+			}
 			if (row.dataset.totalLabel === 'Total') row.querySelector('dd').textContent = failed ? 'Not available' : 'Pending';
 		});
 	}
@@ -546,9 +586,10 @@
 			state.quotePayload = input;
 			state.quoteInput = JSON.stringify(getInput());
 			state.pendingQuoteInput = '';
+			syncItemPriceFields();
 			$('cc-quote-status').textContent = quote.can_submit ? 'Totals are up to date.' : 'Complete the details below to continue.';
 			$('cc-quote-dot').className = `cc-dot${quote.can_submit ? ' is-ready' : ''}`;
-			$('cc-create-order').disabled = !quote.can_submit || state.preparing;
+			$('cc-create-order').disabled = !quote.can_submit || state.preparing || formProducts.busy;
 			return quote;
 		} catch (error) {
 			if (error.name === 'AbortError' || !activeRequest('quote', controller) || revision !== state.revision) return null;
@@ -556,6 +597,7 @@
 			state.quoteInput = '';
 			state.quotePayload = null;
 			state.pendingQuoteInput = '';
+			syncItemPriceFields();
 			$('cc-quote-status').textContent = 'Totals could not be calculated.';
 			markTotalsPending(true);
 			$('cc-quote-dot').className = 'cc-dot';
@@ -576,6 +618,7 @@
 	function renderQuote(quote) {
 		const totals = quote.totals || {};
 		const shippingUnavailable = quote.shipping_status === 'unavailable' || (quote.shipping_status !== 'not_required' && getInput().fulfillment.type === 'shipping' && (quote.rates || []).some((pkg) => !pkg.rates?.length));
+		const shippingComped = !shippingUnavailable && quote.shipping_comped === true;
 		const rows = [['Subtotal', totals.subtotal], ...automaticDiscountRows(quote), ['Item price adjustments', totals.price_adjustment, 'adjustment'], ['Discount', totals.discount, 'saving'], ['Shipping', totals.shipping], ['Fees', totals.fees, 'optional'], ['Tax', totals.tax], ['Total', totals.total, 'total']];
 		$('cc-totals').replaceChildren();
 		rows.forEach(([label, value, kind]) => {
@@ -587,7 +630,7 @@
 			if (kind === 'saving' && amount > 0) display = `−${display}`;
 			if (shippingUnavailable && label === 'Shipping') display = 'Not available';
 			if (shippingUnavailable && label === 'Total') display = 'Pending shipping';
-			row.append(el('dt', {}, label), el('dd', {}, display));
+			row.append(el('dt', {}, label === 'Shipping' && shippingComped ? 'Shipping (comped)' : label), el('dd', {}, display));
 			$('cc-totals').append(row);
 		});
 		$('cc-summary-customer').replaceChildren();
@@ -600,15 +643,16 @@
 			renderLinePrice(row.querySelector('.cc-line-price'), line, quote.currency, quote.decimals);
 		});
 		$('cc-rates').replaceChildren();
-		(quote.rates || []).forEach((pkg, index) => {
-			const group = el('fieldset', { class: 'cc-rate-group' });
-			group.append(el('legend', {}, quote.rates.length > 1 ? `Delivery option · package ${index + 1}` : 'Delivery option'));
+		const ratePackages = quote.rates || [];
+		const pickup = (state.order?.input?.fulfillment?.type || getInput().fulfillment.type) === 'pickup';
+		ratePackages.forEach((pkg, index) => {
+			const group = el('fieldset', { class: 'cc-rate-group', hidden: pickup && ratePackages.length === 1 && pkg.rates?.length === 1 });
+			group.append(el('legend', {}, ratePackages.length > 1 ? `Delivery option · package ${index + 1}` : 'Delivery option'));
 			(pkg.rates || []).forEach((rate) => {
 				const label = el('label', { class: 'cc-radio' });
 				const input = el('input', { type: 'radio', name: `cc-rate-${pkg.package_index}`, value: rate.id, checked: Boolean(rate.selected) });
 				input.dataset.package = pkg.package_index;
 				label.append(input, el('span', {}, rate.label));
-				const pickup = (state.order?.input?.fulfillment?.type || getInput().fulfillment.type) === 'pickup';
 				if (!pickup || Number(rate.cost) !== 0) label.append(el('span', { class: 'cc-rate-cost' }, money(rate.cost, quote.currency)));
 				group.append(label);
 			});
@@ -642,7 +686,7 @@
 	function itemPriceText(override, currency, decimals) {
 		if (!override) return '';
 		if (override.type === 'fixed') return `Unit price set to ${money(override.value, currency, decimals)}`;
-		return `${override.value}% item discount`;
+		return `${override.value}% ${override.mode === 'total' ? 'total' : 'item'} discount`;
 	}
 	function matchingCatalogLine(candidate) {
 		if (candidate.quantity_per_line || candidate.sold_individually) return undefined;
@@ -651,14 +695,35 @@
 		const attributes = selections(candidate.attributes);
 		return state.lines.find((line) => line !== candidate && !line.price_override && !line.quantity_per_line && !line.sold_individually && line.product_id === candidate.product_id && (line.variation_id || 0) === (candidate.variation_id || 0) && selections(line.addons) === addons && selections(line.attributes) === attributes);
 	}
+	function addCatalogLine(details, variationId, addons, attributes, meta, formSelection) {
+		const line = { product_id: details.id, variation_id: variationId, quantity: 1, addons, attributes, name: details.name, meta, sold_individually: details.sold_individually, quantity_per_line: details.quantity_per_line };
+		return addProductLine(line, formSelection);
+	}
 	function syncItemPriceFields() {
+		const editor = state.priceEditor;
+		if (!editor) return;
+		const type = $('cc-item-price-type').value;
 		const price = $('cc-item-price-value');
-		const percent = $('cc-item-price-type').value === 'percent';
-		const { currency, decimals } = state.priceEditor;
-		$('cc-item-price-label').textContent = percent ? 'Discount (%)' : `Unit price (${currency})`;
-		$('cc-item-price-help').textContent = percent ? 'The discount applies to the current product price after automatic discounts. Paid add-ons and cart discounts are calculated separately.' : 'Paid add-ons and cart discounts are calculated separately.';
-		price.step = percent ? 'any' : String(10 ** -decimals);
+		const percent = type === 'percent';
+		const lineIndex = state.lines.indexOf(editor.line);
+		const effective = state.quote?.lines?.[lineIndex]?.effective_discount_percent;
+		const waiting = percent && editor.values.percent == null && !state.quote && Boolean(state.pendingQuoteInput || state.customerLoading);
+		const saved = editor.line.price_override;
+		const initialPercent = effective ?? (saved?.mode === 'total' ? saved.value : '');
+		$('cc-item-price-label').textContent = percent ? 'Total discount (%)' : `Unit price (${editor.currency})`;
+		let help = 'Paid add-ons and cart discounts are calculated separately.';
+		if (percent) {
+			help = 'This sets the total discount on the automatically priced product, including its cart-wide discount. Paid add-ons are calculated separately.';
+			if (waiting) help = `Checking the current discount… ${help}`;
+			else if (initialPercent === '') help = `The current discount is unavailable. ${help}`;
+		}
+		$('cc-item-price-help').textContent = help;
+		price.step = percent ? 'any' : String(10 ** -editor.decimals);
 		price.max = percent ? '100' : '99999999';
+		price.disabled = waiting;
+		$('cc-item-price-form').querySelector('[type="submit"]').disabled = waiting;
+		price.value = waiting ? '' : editor.values[type] ?? (percent ? initialPercent : '');
+		price.setCustomValidity('');
 	}
 	function openItemPrice(line) {
 		if (state.order || $('cc-builder').disabled) return;
@@ -666,11 +731,10 @@
 			line,
 			currency: state.quote?.currency || state.editingOrder?.currency || config.currency || config.square?.currency || 'USD',
 			decimals: state.quote?.decimals ?? state.editingOrder?.review?.decimals ?? config.decimals ?? 2,
+			values: { fixed: line.price_override?.type === 'fixed' ? line.price_override.value : '' },
 		};
 		$('cc-item-price-product').textContent = line.name;
 		$('cc-item-price-type').value = line.price_override?.type || 'percent';
-		$('cc-item-price-value').value = line.price_override?.value ?? '';
-		$('cc-item-price-value').setCustomValidity('');
 		$('cc-item-price-reset').hidden = !line.price_override;
 		syncItemPriceFields();
 		$('cc-item-price-dialog').showModal();
@@ -685,7 +749,7 @@
 		const editor = state.priceEditor;
 		if (!editor || state.order || $('cc-builder').disabled || !state.lines.includes(editor.line)) return;
 		const { line, currency, decimals } = editor;
-		if (override && line.price_override?.type === override.type && Number(line.price_override.value) === Number(override.value)) { closeItemPrice(); return; }
+		if (override && line.price_override?.type === override.type && line.price_override.mode === override.mode && Number(line.price_override.value) === Number(override.value)) { closeItemPrice(); return; }
 		if (override) line.price_override = override;
 		else delete line.price_override;
 		const match = !override && matchingCatalogLine(line);
@@ -714,7 +778,7 @@
 		state.lines.forEach((line, index) => {
 			const quote = quoted?.[index];
 			const row = el('div', { class: 'cc-line' });
-			const name = el('div');
+			const name = el('div', { class: 'cc-line-details' });
 			name.append(el('span', { class: 'cc-line-name' }, quote?.name || line.name));
 			const meta = quote?.meta || line.meta || [];
 			meta.forEach((value) => name.append(el('span', { class: 'cc-line-meta' }, typeof value === 'string' ? value : `${value.name || value.key || value.label || ''}: ${value.value || value.display || ''}`)));
@@ -722,21 +786,28 @@
 			priceEdit.setAttribute('aria-label', `Edit price for ${line.name}`);
 			priceEdit.setAttribute('aria-haspopup', 'dialog');
 			name.append(el('span', { class: 'cc-line-meta cc-line-price-adjustment' }, itemPriceText(line.price_override, undefined, config.decimals)), priceEdit);
-			const quantityLabel = el('label', { class: 'cc-field' });
-			quantityLabel.append(el('span', { class: 'cc-screen-reader' }, `Quantity for ${line.name}`));
-			const quantity = el('input', { type: 'number', min: '1', max: line.quantity_per_line || '9999', step: '1', value: line.quantity, inputmode: 'numeric', disabled: Boolean(line.sold_individually || line.quantity_per_line === 1) });
-			quantity.addEventListener('input', () => { line.quantity = Number(quantity.value); changed(); });
-			quantity.addEventListener('change', () => {
-				line.quantity = Number(quantity.value);
-				if (!Number.isInteger(line.quantity) || line.quantity < 1) { line.quantity = 1; quantity.value = '1'; }
-				changed();
+			const quantity = el('input', {
+				id: `cc-line-quantity-${index}`, class: 'cc-line-quantity', type: 'number',
+				min: '1', max: line.quantity_per_line || '9999', step: '1', value: line.quantity, inputmode: 'numeric',
+				'aria-label': `Quantity for ${line.name}`, disabled: Boolean(line.sold_individually || line.quantity_per_line === 1),
 			});
-			quantityLabel.append(quantity);
+			function updateQuantity() {
+				line.quantity = Number(quantity.value);
+				changed();
+			}
+			quantity.addEventListener('input', updateQuantity);
+			quantity.addEventListener('change', () => {
+				const value = Number(quantity.value);
+				if (!Number.isInteger(value) || value < 1) quantity.value = '1';
+				updateQuantity();
+			});
 			const remove = button('×', () => { state.lines.splice(index, 1); renderLines(); changed(); }, 'cc-remove');
 			remove.setAttribute('aria-label', `Remove ${line.name}`);
 			const price = el('span', { class: 'cc-line-price' });
 			renderLinePrice(price, quote);
-			row.append(name, quantityLabel, price, remove);
+			const end = el('div', { class: 'cc-line-end' });
+			end.append(price, remove);
+			row.append(quantity, name, end);
 			$('cc-lines').append(row);
 		});
 	}
@@ -767,6 +838,7 @@
 		}
 	}
 	async function selectCustomer(candidate) {
+		if (formProducts.busy) { productStatus('Finish adding the selected form products first.', true); return; }
 		cancelCustomerSearch();
 		const request = newRequest('customerDetails');
 		state.customerLoading = true;
@@ -788,6 +860,7 @@
 			$('cc-customer-search-status').textContent = 'Customer details filled in. Review before creating the order.';
 			state.customerLoading = false;
 			changed();
+			if (formOrders?.activeId() && document.activeElement === document.body) $('cc-form-product-grid').querySelector('button:not(:disabled)')?.focus();
 		} catch (error) {
 			if (error.name !== 'AbortError' && activeRequest('customerDetails', request)) { $('cc-customer-search-status').textContent = error.message; state.customerLoading = false; changed(); }
 		}
@@ -795,15 +868,18 @@
 	async function searchProducts() {
 		const query = $('cc-product-search').value.trim();
 		const request = newRequest('productSearch');
-		$('cc-product-results').replaceChildren();
-		$('cc-product-results').hidden = true;
 		if (query.length < 2) { $('cc-product-search-status').textContent = 'Enter at least two characters. Ticket products are excluded.'; return; }
 		$('cc-product-search-status').textContent = 'Searching products…';
 		try {
 			const result = catalog ? await catalog.search(query, request.signal) : await api(`products?q=${encodeURIComponent(query)}`, undefined, request.signal);
 			if (!activeRequest('productSearch', request) || query !== $('cc-product-search').value.trim()) return;
+			// A result left open can outlive changes to its product options.
+			const directAddUntil = Date.now() + 60_000;
 			(result.products || []).forEach((product) => {
-				const choice = button('', () => configureProduct(product), 'cc-search-result');
+				const choice = button('', () => {
+					const directAdd = Date.now() < directAddUntil && (!result.cached || catalog.isReady()) ? product.direct_add : null;
+					configureProduct(product, choice, directAdd);
+				}, 'cc-search-result');
 				const info = el('span');
 				info.append(el('strong', {}, product.name), el('small', {}, [product.sku ? `SKU ${product.sku}` : '', product.stock_status === 'outofstock' ? 'Out of stock' : ''].filter(Boolean).join(' · ')));
 				choice.append(info, el('span', {}, typeof product.price === 'object' ? money(product.price.min ?? product.price.minimum) : money(product.price)));
@@ -816,23 +892,112 @@
 			if (error.name !== 'AbortError' && activeRequest('productSearch', request)) $('cc-product-search-status').textContent = error.message;
 		}
 	}
-	async function configureProduct(product) {
-		const request = newRequest('productConfig');
-		$('cc-product-search-status').textContent = 'Loading product details…';
-		$('cc-product-config').hidden = true;
-		$('cc-product-config').replaceChildren();
+	function canAddFormProduct() {
+		return !state.order && !state.orderLoading && !state.preparing && !state.pendingCreate && !state.draftBusy && !state.pendingDraft &&
+			!state.customerLoading && !state.productConfigLoading && !$('cc-customer-details').hidden && !$('cc-builder').hidden && !$('cc-builder').disabled && $('cc-product-config').hidden;
+	}
+	function productStatus(text, formSelection) {
+		$(formSelection ? 'cc-form-product-status' : 'cc-product-search-status').textContent = text;
+	}
+	async function addFormProduct(item, tile) {
+		if (!canAddFormProduct()) return;
+		formProducts.queue.push({ item, tile });
+		if (formProducts.busy) return;
+		formProducts.busy = true;
+		$('cc-create-order').disabled = true;
+		syncNewOrderControls();
 		try {
-			const details = await api(`products/${product.id}`, undefined, request.signal);
-			if (!activeRequest('productConfig', request) || state.order || state.preparing) return;
+			while (formProducts.queue.length && canAddFormProduct()) {
+				const { item: queued, tile: trigger } = formProducts.queue.shift();
+				const id = queued.product_id;
+				try {
+					let cached = formProducts.details.get(id);
+					if (!cached || cached.expires <= Date.now()) {
+						productStatus(`Loading ${queued.name}…`, true);
+						const request = newRequest('formProduct');
+						const timeout = setTimeout(() => request.abort(), 10000);
+						try {
+							const details = await api(`products/${id}`, undefined, request.signal);
+							cached = { details, expires: Date.now() + 60000 };
+						} finally {
+							clearTimeout(timeout);
+						}
+						formProducts.details.set(id, cached);
+					}
+					if (canAddFormProduct()) await new Promise((done, reject) => {
+						configureProduct({ id, name: queued.name }, trigger, null, { details: cached.details, done, tile: trigger }).catch(reject);
+					});
+				} catch (error) {
+					productStatus(error.name === 'AbortError' ? `${queued.name} took too long to load. Try adding it again.` : error.message, true);
+				}
+			}
+		} finally {
+			formProducts.queue.length = 0;
+			formProducts.busy = false;
+			syncNewOrderControls();
+			$('cc-create-order').disabled = !state.quote?.can_submit || state.quoteInput !== JSON.stringify(getInput());
+		}
+	}
+	function addProductLine(line, formSelection) {
+		if (line.sold_individually && state.lines.some((item) => item.product_id === line.product_id)) return false;
+		const same = matchingCatalogLine(line);
+		if (same) same.quantity++;
+		else state.lines.push(line);
+		productStatus(`${line.name} added to the order.`, formSelection);
+		renderLines();
+		changed();
+		if (formSelection) formOrders?.flash(formSelection.tile);
+		return true;
+	}
+	async function configureProduct(product, choice, directAdd, formSelection) {
+		if ($('cc-builder').disabled || state.order || state.preparing) { formSelection?.done(); return; }
+		if (!formSelection && formProducts.busy) {
+			productStatus('Finish adding the selected form products first.');
+			return;
+		}
+		const box = $('cc-product-config');
+		function closeConfiguration() {
+			const focusWasInside = box.contains(document.activeElement);
+			box.hidden = true;
+			box.replaceChildren();
+			formOrders?.sync();
+			if (!formSelection || focusWasInside) (choice.isConnected ? choice : $('cc-product-search')).focus();
+			formSelection?.done();
+		}
+		const alreadyAdded = 'This product is sold individually and is already in the order.';
+		if (directAdd) {
+			state.requests.productConfig?.abort();
+			state.productConfigLoading = false;
+			closeConfiguration();
+			const { variation_id, attributes, sold_individually, quantity_per_line, variation_label, variation_price } = directAdd;
+			const meta = variation_id ? [`${variation_label} · ${money(variation_price)}`] : [];
+			const line = { product_id: product.id, variation_id, quantity: 1, addons: {}, attributes, name: product.name, meta, sold_individually, quantity_per_line };
+			if (!addProductLine(line)) productStatus(alreadyAdded);
+			return;
+		}
+		const request = newRequest('productConfig');
+		if (!formSelection) productStatus('Loading product details…');
+		box.hidden = true;
+		box.replaceChildren();
+		state.productConfigLoading = !formSelection;
+		formOrders?.sync();
+		try {
+			const details = formSelection?.details ?? await api(`products/${product.id}`, undefined, request.signal);
+			if (!activeRequest('productConfig', request)) { formSelection?.done(); return; }
+			state.productConfigLoading = false;
+			if (!choice.isConnected || $('cc-builder').disabled || state.order || state.preparing) { formOrders?.sync(); formSelection?.done(); return; }
 			if (details.stock_status === 'outofstock') throw new Error(`${details.name || product.name} is out of stock.`);
-			state.configProduct = details;
-			$('cc-product-results').hidden = true;
-			$('cc-product-search-status').textContent = 'Review the product details, then add it to the order.';
+			if (formSelection && details.type === 'simple' && !details.addons?.length && !details.variations?.length) {
+				if (!addCatalogLine(details, 0, {}, {}, [], formSelection)) productStatus(alreadyAdded, formSelection);
+				formSelection.done();
+				return;
+			}
+			productStatus('Review the product details, then add it to the order.', formSelection);
 			const availableVariations = (details.variations || []).filter((item) => item.in_stock !== false);
 			if (details.type === 'variable' && !availableVariations.length) throw new Error('No available product options remain for this product.');
-			const box = $('cc-product-config');
 			box.replaceChildren(el('h3', {}, details.name));
 			box.hidden = false;
+			formOrders?.sync();
 			const inputs = {};
 			const attributes = {};
 			let variation, onlyVariation;
@@ -843,7 +1008,7 @@
 				onlyVariation = availableVariations.length === 1 ? availableVariations[0] : null;
 				if (!onlyVariation) {
 					variation.append(el('option', { value: '' }, 'Choose an option'));
-					$('cc-product-search-status').textContent = 'Select a product option, then add it to the order.';
+					productStatus('Select a product option, then add it to the order.', formSelection);
 				}
 				(details.variations || []).forEach((item) => variation.append(el('option', { value: item.id, disabled: item.in_stock === false }, `${item.label || Object.values(item.attributes || {}).join(' / ')} · ${money(item.price)}${item.in_stock === false ? ' · Out of stock' : ''}`)));
 				if (onlyVariation) { variation.value = String(onlyVariation.id); label.hidden = true; }
@@ -925,31 +1090,43 @@
 					if (String(addons[key])) meta.push(`${addon.name}: ${Array.isArray(addons[key]) ? addons[key].join(', ') : input.selectedOptions ? input.selectedOptions[0].textContent : addons[key]}`);
 				}
 				if (variation) meta.unshift(variation.selectedOptions[0].textContent);
-				if (details.sold_individually && state.lines.some((line) => line.product_id === details.id)) { error.textContent = 'This product is sold individually and is already in the order.'; return; }
-				const newLine = { product_id: details.id, variation_id: Number(variation?.value || 0), quantity: 1, addons, attributes: selectedAttributes, name: details.name, meta, sold_individually: details.sold_individually, quantity_per_line: details.quantity_per_line };
-				const same = matchingCatalogLine(newLine);
-				if (same) same.quantity++;
-				else state.lines.push(newLine);
-				box.hidden = true; box.replaceChildren();
-				$('cc-product-search').value = '';
-				$('cc-product-search-status').textContent = `${details.name} added to the order.`;
-				renderLines(); changed(); $('cc-product-search').focus();
-			}, 'button button-primary'), button('Cancel', () => { box.hidden = true; box.replaceChildren(); }));
+				if (addCatalogLine(details, Number(variation?.value || 0), addons, selectedAttributes, meta, formSelection)) closeConfiguration();
+				else error.textContent = alreadyAdded;
+			}, 'button button-primary'), button('Cancel', () => {
+				if (!formSelection && choice.isConnected) {
+					const count = $('cc-product-results').childElementCount;
+					productStatus(`${count} matching products. Tickets are excluded.`);
+				}
+				if (formSelection) productStatus('Product selection cancelled.', formSelection);
+				closeConfiguration();
+			}));
 			box.append(error, actions);
 			if ((!variation || onlyVariation) && !details.addons?.length && Object.values(attributes).every((select) => Boolean(select.value))) actions.querySelector('button').click();
 			else (onlyVariation ? box.querySelector('label:not([hidden]) input, label:not([hidden]) select, textarea') : variation || box.querySelector('input,select,textarea'))?.focus();
 		} catch (error) {
-			if (error.name !== 'AbortError' && activeRequest('productConfig', request)) $('cc-product-search-status').textContent = error.message;
+			if (activeRequest('productConfig', request)) {
+				state.productConfigLoading = false;
+				if (error.name !== 'AbortError') productStatus(error.message, formSelection);
+				formOrders?.sync();
+			}
+			if (formSelection) closeConfiguration();
 		}
 	}
 	function lockBuilder(lock) {
 		if (lock) invalidateUPSValidation();
 		$('cc-builder').disabled = lock;
+		$('cc-summary-items').disabled = lock;
 		root.querySelectorAll('gmp-place-autocomplete').forEach((widget) => { widget.disabled = lock; });
 		syncUPSValidation();
+		formOrders?.sync();
+	}
+	function showPaymentPanel(show) {
+		$('cc-builder').hidden = show;
+		$('cc-summary-items').hidden = show;
+		$('cc-payment-panel').hidden = !show;
 	}
 	async function prepareOrder() {
-		if (state.preparing || state.order || state.customerLoading || state.draftBusy || state.pendingDraft) return;
+		if (state.preparing || state.order || state.customerLoading || state.draftBusy || state.pendingDraft || formProducts.busy) return;
 		if (!state.pendingCreate && !$('cc-customer-email').reportValidity()) return;
 		if (!state.pendingCreate && getInput().fulfillment.type === 'shipping' && (!$('cc-shipping-email').reportValidity() || !$('cc-shipping-phone').reportValidity())) return;
 		state.preparing = true;
@@ -962,7 +1139,13 @@
 			if (!state.pendingCreate) {
 				const quote = state.quote;
 				if (!quote?.can_submit || !state.quotePayload || state.quoteInput !== JSON.stringify(getInput())) throw Object.assign(new Error('Review the order details and calculate a current total before continuing.'), { status: 400 });
-				state.pendingCreate = { input: state.quotePayload, quote_hash: quote.hash, request_id: uid(), ...(state.editingOrder ? { version: state.editingOrder.version } : state.draft ? { version: state.draft.version } : {}) };
+				state.pendingCreate = { input: state.quotePayload, quote_hash: quote.hash, request_id: uid() };
+				if (state.editingOrder) {
+					state.pendingCreate.version = state.editingOrder.version;
+					state.pendingCreate.expected_order_type = state.editingOrder.input.order_type;
+				} else if (state.draft) {
+					state.pendingCreate.version = state.draft.version;
+				}
 			}
 			const order = await api(state.editingOrder ? `orders/${state.editingOrder.order_id}/prepare` : state.draft ? `drafts/${state.draft.draft_id}/prepare` : 'orders', state.pendingCreate);
 			if (!order?.order_id) throw new Error('The order response was incomplete. Retry to recover the same order.');
@@ -1012,13 +1195,23 @@
 		explanation.textContent = state.order?.payment?.can_cancel ? 'Complete or cancel the applied payments before changing order details.' : state.order?.can_edit === false && !state.order?.paid && !state.order?.expired ? state.order.edit_message || 'This order cannot be changed here. Review it in WooCommerce.' : '';
 		explanation.hidden = !explanation.textContent;
 	}
+	function orderNotes(order) {
+		const input = order.input;
+		const staff = input?.staff_notes ?? order.staff_notes;
+		const customer = input?.customer_note ?? order.customer_note;
+		if (staff != null || customer != null) return { staff: staff ?? '', customer: customer ?? '' };
+		const legacy = input?.order_notes ?? order.order_notes ?? '';
+		const visible = (input?.order_notes_visible ?? order.order_notes_visible) === true;
+		return visible ? { staff: '', customer: legacy } : { staff: legacy, customer: '' };
+	}
 	function hydrateOrder(order) {
 		const input = order.input;
 		if (!input) throw new Error('These order details cannot be restored here. Open the order in WooCommerce to review it.');
 		revealCustomer();
-		$('cc-somminar-order').checked = (input.order_type || order.review?.order_type) === 'somminar';
-		$('cc-order-notes').value = input.order_notes ?? order.order_notes ?? '';
-		$('cc-order-notes-visible').checked = input.order_notes_visible ?? order.order_notes_visible ?? false;
+		$('cc-order-type').value = input.order_type || order.review?.order_type || 'regular';
+		const notes = orderNotes(order);
+		$('cc-staff-notes').value = notes.staff;
+		$('cc-customer-note').value = notes.customer;
 		setHoldMinutes(input.hold_minutes ?? order.hold?.minutes ?? holdDefault);
 		state.customer = { ...(order.customer || {}), reference: input.customer?.reference };
 		root.querySelectorAll('[data-contact]').forEach((node) => { node.value = input.customer?.[node.dataset.contact] || input.customer?.billing?.[node.dataset.contact] || ''; });
@@ -1029,7 +1222,7 @@
 		$('cc-discount-amount').value = input.discount?.amount || '0';
 		root.querySelectorAll('[name="cc-discount-mode"]').forEach((node) => { node.checked = node.value === (input.discount?.mode || 'add'); });
 		root.querySelectorAll('[name="cc-fulfillment"]').forEach((node) => { node.checked = node.value === (input.fulfillment?.type || 'pickup'); });
-		$('cc-shipping-panel').hidden = input.fulfillment?.type !== 'shipping';
+		showFulfillment(input.fulfillment?.type, input.fulfillment?.comp_shipping);
 		$('cc-selected-customer').replaceChildren();
 		if (state.customer.name) $('cc-selected-customer').append(el('strong', {}, state.customer.name), badges(state.customer.sources, state.customer.roles));
 		$('cc-selected-customer').hidden = !state.customer.name;
@@ -1053,9 +1246,8 @@
 		state.quote = null; state.quoteInput = ''; state.quotePayload = null; state.pendingQuoteInput = '';
 		state.paymentChecking = false; state.paymentBusy = false; state.cards = [];
 		clearTimeout(state.paymentPoll);
-		$('cc-builder').hidden = false;
+		showPaymentPanel(false);
 		lockBuilder(false);
-		$('cc-payment-panel').hidden = true;
 		$('cc-create-order').hidden = false;
 		$('cc-create-order').textContent = 'Prepare order';
 		$('cc-prepare-help').hidden = false;
@@ -1114,8 +1306,9 @@
 		});
 		const fulfillment = el('div', { class: 'cc-review-section cc-review-fulfillment' });
 		const shipping = input?.fulfillment?.type === 'shipping';
-		const somminar = (input?.order_type || review?.order_type) === 'somminar';
-		fulfillment.append(el('h3', {}, somminar ? `SOMMinar™ ${shipping ? 'Shipment' : 'Pickup'}` : shipping ? 'Shipping' : 'Pickup at the winery'));
+		const orderType = input?.order_type || review?.order_type;
+		const title = orderType === 'somminar' ? 'SOMMinar™' : orderType === 'club' ? 'Club' : '';
+		fulfillment.append(el('h3', {}, title ? `${title} ${shipping ? 'Shipment' : 'Pickup'}` : shipping ? 'Shipping' : 'Pickup at the winery'));
 		if (shipping) {
 			const address = el('div', { class: 'cc-address-summary' });
 			const destination = input.customer.shipping || {};
@@ -1123,6 +1316,7 @@
 			fulfillment.append(address);
 		}
 		(review?.rates || []).forEach((pkg) => (pkg.rates || []).filter((rate) => rate.selected).forEach((rate) => fulfillment.append(el('p', {}, rate.label))));
+		if (shipping && review?.shipping_comped === true) fulfillment.append(el('p', {}, 'Shipping comped'));
 		const heat = review?.heat_hold;
 		const choice = heat?.choices?.find((option) => option.value === heat.choice);
 		if (choice) fulfillment.append(el('p', { class: 'cc-help' }, choice.label));
@@ -1137,12 +1331,12 @@
 			hold.append(el('p', {}, text));
 			box.append(hold);
 		}
-		const notes = order.order_notes ?? input?.order_notes;
-		if (typeof notes === 'string' && notes.trim()) {
-			const staff = el('div', { class: 'cc-review-section cc-review-notes' });
-			const visible = order.order_notes_visible ?? input?.order_notes_visible ?? false;
-			staff.append(el('h3', {}, visible ? 'Customer-visible notes' : 'Staff notes'), el('p', {}, notes));
-			box.append(staff);
+		const notes = orderNotes(order);
+		for (const [kind, title, text] of [['staff', 'Staff Notes', notes.staff], ['customer', 'Note to customer', notes.customer]]) {
+			if (typeof text !== 'string' || !text.trim()) continue;
+			const section = el('div', { class: 'cc-review-section cc-review-notes', 'data-note-kind': kind });
+			section.append(el('h3', {}, title), el('p', {}, text));
+			box.append(section);
 		}
 	}
 	function holdExpired(order) {
@@ -1171,14 +1365,13 @@
 		const order = state.order;
 		const blocked = order.preparation === 'editing';
 		lockBuilder(true);
-		$('cc-builder').hidden = true;
+		showPaymentPanel(true);
 		$('cc-order-state').textContent = `Order #${order.number || order.order_id}`;
 		$('cc-quote-status').textContent = blocked ? 'Payment is paused. Review this order in WooCommerce.' : 'Order prepared. Ready for payment.';
 		$('cc-create-order').hidden = true;
 		$('cc-prepare-help').hidden = true;
 		$('cc-order-links').hidden = false;
 		$('cc-order-links').replaceChildren(orderLink('View order in WooCommerce', order.edit_url, 'cc-order-link'));
-		$('cc-payment-panel').hidden = false;
 		if (order.review) renderQuote(order.review);
 		else if (!state.quote) {
 			const total = el('div', { class: 'cc-total' });
@@ -1569,12 +1762,38 @@
 			if (name === 'customerSearch') {
 				state.customerSearchStarted ||= Boolean($(id).value.trim());
 				$('cc-new-customer').hidden = !state.customerSearchStarted;
+			} else {
+				if (!formProducts.busy) {
+					state.requests.productConfig?.abort();
+					state.productConfigLoading = false;
+					formOrders?.sync();
+				}
+				$('cc-product-results').replaceChildren();
+				$('cc-product-results').hidden = true;
 			}
 			state.requests[name]?.abort();
 			if (name === 'customerSearch' && state.customerLoading) { state.requests.customerDetails?.abort(); state.customerLoading = false; changed(); }
 			clearTimeout(state.searchTimers[id]);
 			state.searchTimers[id] = setTimeout(callback, name === 'productSearch' && catalog?.isReady() ? 16 : 300);
 		});
+	}
+	function canSwitchForm() {
+		return !resetBlocked() && !state.customerLoading && !state.editingOrder &&
+			(!state.order || state.order.paid || state.order.expired || state.emailSent);
+	}
+	function startFormOrder(pattern) {
+		if (!canSwitchForm() || !confirmLeaveDraft()) return;
+		state.navigating = true;
+		window.location.assign(newOrderUrl(pattern.id, true));
+	}
+	function activateFormOrder(pattern, hasExistingOrder) {
+		if (hasExistingOrder) return;
+		$('cc-order-type').value = pattern.order_type;
+		root.querySelectorAll('[name="cc-fulfillment"]').forEach((node) => { node.checked = node.value === pattern.fulfillment; });
+		$('cc-shipping-panel').hidden = pattern.fulfillment !== 'shipping';
+		$('cc-new-customer').hidden = false;
+		state.savedDraftFingerprint = draftFingerprint();
+		$('cc-customer-search').focus();
 	}
 	setHoldMinutes(holdDefault);
 	if (catalog) catalog.warm().catch(() => {});
@@ -1585,6 +1804,7 @@
 	initSearch('cc-customer-search', searchCustomers);
 	initSearch('cc-product-search', searchProducts);
 	$('cc-new-customer').addEventListener('click', () => {
+		if (formProducts.busy) { productStatus('Finish adding the selected form products first.', true); return; }
 		cancelCustomerSearch();
 		state.requests.customerDetails?.abort();
 		state.customerLoading = false;
@@ -1602,7 +1822,10 @@
 	$('cc-copy-billing').addEventListener('click', () => { renderAddress('shipping', { ...addressValues('billing'), first_name: $('cc-customer-first_name').value, last_name: $('cc-customer-last_name').value, email: $('cc-customer-email').value, phone: $('cc-customer-phone').value }); changed(); });
 	$('cc-validate-ups').addEventListener('click', validateUPSAddress);
 	$('cc-item-price-type').addEventListener('change', syncItemPriceFields);
-	$('cc-item-price-value').addEventListener('input', (event) => event.target.setCustomValidity(''));
+	$('cc-item-price-value').addEventListener('input', (event) => {
+		if (state.priceEditor) state.priceEditor.values[$('cc-item-price-type').value] = event.target.value;
+		event.target.setCustomValidity('');
+	});
 	$('cc-item-price-form').addEventListener('submit', (event) => {
 		event.preventDefault();
 		const price = $('cc-item-price-value');
@@ -1612,7 +1835,8 @@
 			price.reportValidity();
 			return;
 		}
-		applyItemPrice({ type: $('cc-item-price-type').value, value });
+		const type = $('cc-item-price-type').value;
+		applyItemPrice(type === 'percent' ? { type, value, mode: 'total' } : { type, value });
 	});
 	$('cc-item-price-reset').addEventListener('click', () => applyItemPrice(null));
 	$('cc-item-price-cancel').addEventListener('click', () => closeItemPrice());
@@ -1620,7 +1844,7 @@
 	$('cc-builder').addEventListener('change', (event) => {
 		if (event.target.closest('#cc-product-config, .cc-address-search') || event.target.matches('#cc-customer-search, #cc-product-search')) return;
 		if (event.target.name === 'cc-fulfillment') {
-			$('cc-shipping-panel').hidden = event.target.value !== 'shipping';
+			showFulfillment(event.target.value);
 			$('cc-rates').replaceChildren();
 			$('cc-heat-hold').replaceChildren(); $('cc-heat-hold').hidden = true;
 		}
@@ -1629,7 +1853,7 @@
 	});
 	$('cc-builder').addEventListener('input', (event) => {
 		if (event.target.closest('#cc-billing-fields')) renderBillingSummary();
-		if (event.target.matches('[data-contact], [data-address-key], #cc-discount-amount, #cc-order-notes')) changed();
+		if (event.target.matches('[data-contact], [data-address-key], #cc-discount-amount, #cc-staff-notes, #cc-customer-note')) changed();
 	});
 	$('cc-email-continue').addEventListener('click', () => { emailSetupStep(true); $('cc-confirm-send-email').focus(); });
 	$('cc-email-setup-back').addEventListener('click', () => { if (!state.pendingEmail && !state.emailBusy) { emailSetupStep(false); $('cc-hold-duration').focus(); } });
@@ -1640,10 +1864,15 @@
 	$('cc-email-new-order').addEventListener('click', startNewOrder);
 	$('cc-close-email-dialog').addEventListener('click', () => $('cc-email-dialog').close());
 	$('cc-email-dialog').addEventListener('close', () => $('cc-email-result-title')?.focus());
-	$('cc-save-draft').addEventListener('click', saveDraft);
+	$('cc-save-draft').addEventListener('click', openDraftName);
+	$('cc-draft-name-form').addEventListener('submit', (event) => {
+		event.preventDefault();
+		$('cc-draft-name-dialog').close();
+		saveDraft($('cc-draft-title').value.trim());
+	});
+	$('cc-cancel-draft-name').addEventListener('click', () => $('cc-draft-name-dialog').close());
 	$('cc-open-drafts').addEventListener('click', openDrafts);
 	$('cc-new-draft').addEventListener('click', startNewOrder);
-	$('cc-draft-title').addEventListener('input', syncDraftControls);
 	$('cc-close-drafts').addEventListener('click', () => { if (!state.draftBusy) { $('cc-drafts-dialog').close(); $('cc-open-drafts').focus(); } });
 	$('cc-drafts-dialog').addEventListener('cancel', (event) => { if (state.draftBusy) event.preventDefault(); });
 	$('cc-draft-search').addEventListener('input', () => {
@@ -1658,13 +1887,15 @@
 	});
 	$('cc-create-order').addEventListener('click', prepareOrder);
 	$('cc-back-to-details').addEventListener('click', editOrder);
-	const existing = new URL(window.location.href).searchParams.get('cc_order');
-	const existingDraft = new URL(window.location.href).searchParams.get('cc_draft');
+	const url = new URL(window.location.href);
+	const existing = url.searchParams.get('cc_order');
+	const existingDraft = url.searchParams.get('cc_draft');
 	if (!existing) root.querySelectorAll('[data-contact]').forEach((field) => { field.value = ''; });
 	state.savedDraftFingerprint = draftFingerprint();
 	syncDraftControls();
-	if (!existing && existingDraft && /^\d+$/.test(existingDraft)) loadDraft(Number(existingDraft), true);
-	if (existing && /^\d+$/.test(existing)) {
+	function restoreInitialOrder() {
+		if (!existing && existingDraft && /^\d+$/.test(existingDraft)) return loadDraft(Number(existingDraft), true);
+		if (!existing || !/^\d+$/.test(existing)) return;
 		state.orderLoading = true; syncNewOrderControls();
 		lockBuilder(true); $('cc-create-order').disabled = true;
 		message('cc-global-message', 'Loading the prepared order…');
@@ -1675,5 +1906,21 @@
 			state.order = order; showOrder();
 			if (!order.paid && !order.expired && Number(order.total) > 0) startChecking('Checking this order’s payment status…');
 		}).catch((error) => { message('cc-global-message', error.message, 'error'); }).finally(() => { state.orderLoading = false; syncNewOrderControls(); });
+	}
+	if (formPage && window.CartCatFormOrders) {
+		formOrders = window.CartCatFormOrders.create({
+			root, $, api, el, button, message, uid,
+			searchCatalog: (query, signal) => catalog ? catalog.search(query, signal) : api(`products?q=${encodeURIComponent(query)}`, undefined, signal),
+			onStart: startFormOrder,
+			onActivate: activateFormOrder,
+			onAdd: addFormProduct,
+			canAdd: canAddFormProduct,
+			canSwitch: canSwitchForm,
+			getQuantity: (id) => state.lines.reduce((sum, line) => line.product_id === id ? sum + Number(line.quantity || 0) : sum, 0),
+		});
+		const hasExistingOrder = /^\d+$/.test(existing || existingDraft || '');
+		formOrders.init(activeUrlPattern(), hasExistingOrder).then(restoreInitialOrder);
+	} else {
+		restoreInitialOrder();
 	}
 })();

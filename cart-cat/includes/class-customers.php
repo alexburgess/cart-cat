@@ -479,6 +479,9 @@ final class Customers {
 		$data = self::blank_fields();
 		$data['first_name'] = self::text( $record['given_name'] ?? '' );
 		$data['last_name'] = self::text( $record['family_name'] ?? '' );
+		if ( class_exists( \PickUpPelican\Connector\Square_Customer_Name::class ) ) {
+			$data = array_replace( $data, \PickUpPelican\Connector\Square_Customer_Name::clean( $data['first_name'], $data['last_name'] ) );
+		}
 		$data['email'] = self::email( $record['email_address'] ?? '' );
 		$data['phone'] = self::text( $record['phone_number'] ?? '' );
 		$address = is_array( $record['address'] ?? null ) ? $record['address'] : array();

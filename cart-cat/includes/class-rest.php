@@ -5,6 +5,9 @@ defined( 'ABSPATH' ) || exit;
 final class REST {
 	public static function register() {
 		$routes = array(
+			array( '/order-patterns', 'GET', static function () { return Order_Patterns::all(); } ),
+			array( '/order-patterns', 'POST', static function ( $r ) { return Order_Patterns::save( 0, (array) $r->get_json_params() ); } ),
+			array( '/order-patterns/(?P<id>[1-9]\d*)', 'PATCH', static function ( $r ) { return Order_Patterns::save( (int) $r->get_url_params()['id'], (array) $r->get_json_params() ); } ),
 			array( '/drafts', 'GET', static function ( $r ) { return Drafts::search( (string) $r->get_param( 'q' ), (int) $r->get_param( 'page' ) ); } ),
 			array( '/drafts', 'POST', static function ( $r ) { return Drafts::save( 0, (array) $r->get_json_params() ); } ),
 			array( '/drafts/(?P<id>\d+)', 'GET', static function ( $r ) { return Drafts::get( (int) $r['id'] ); } ),
@@ -20,8 +23,9 @@ final class REST {
 			array( '/shipping/validate-address', 'POST', static function ( $r ) { $input = $r->get_json_params(); return Address_Validation::validate( is_array( $input ) ? ( $input['address'] ?? null ) : null ); } ),
 			array( '/orders', 'POST', static function ( $r ) { return Orders::create( (array) $r->get_param( 'input' ), (string) $r->get_param( 'quote_hash' ), (string) $r->get_param( 'request_id' ) ); } ),
 			array( '/orders/(?P<id>\d+)', 'GET', static function ( $r ) { return Orders::get( (int) $r['id'] ); } ),
+			array( '/orders/(?P<id>\d+)/order-type', 'POST', static function ( $r ) { return Order_Type::save( (int) $r->get_url_params()['id'], $r->get_json_params()['order_type'] ?? null ); } ),
 			array( '/orders/(?P<id>\d+)/edit', 'POST', static function ( $r ) { return Orders::edit( (int) $r['id'], (string) $r->get_param( 'version' ) ); } ),
-			array( '/orders/(?P<id>\d+)/prepare', 'POST', static function ( $r ) { return Orders::prepare( (int) $r['id'], (array) $r->get_param( 'input' ), (string) $r->get_param( 'quote_hash' ), (string) $r->get_param( 'version' ), (string) $r->get_param( 'request_id' ) ); } ),
+			array( '/orders/(?P<id>\d+)/prepare', 'POST', static function ( $r ) { return Orders::prepare( (int) $r['id'], (array) $r->get_param( 'input' ), (string) $r->get_param( 'quote_hash' ), (string) $r->get_param( 'version' ), (string) $r->get_param( 'request_id' ), $r->get_param( 'expected_order_type' ) ); } ),
 			array( '/orders/(?P<id>\d+)/email', 'POST', static function ( $r ) { return Orders::email( (int) $r['id'], (array) $r->get_json_params() ); } ),
 			array( '/orders/(?P<id>\d+)/cards', 'GET', static function ( $r ) { return Payments::cards( (int) $r['id'] ); } ),
 			array( '/orders/(?P<id>\d+)/pay', 'POST', static function ( $r ) { return Payments::pay( (int) $r['id'], (array) $r->get_json_params(), 'staff' ); } ),

@@ -12,7 +12,7 @@ final class Catalog {
 	private static $index_shutdown = false;
 
 	public static function register() {
-		foreach ( array( 'save_post_product', 'save_post_product_variation', 'woocommerce_product_set_stock', 'woocommerce_variation_set_stock', 'woocommerce_delete_product_transients', 'tribe_tickets_save_post' ) as $hook ) { add_action( $hook, array( self::class, 'invalidate_index' ), 20, 0 ); }
+		foreach ( array( 'save_post_product', 'save_post_product_variation', 'save_post_global_product_addon', 'woocommerce_product_set_stock', 'woocommerce_variation_set_stock', 'woocommerce_delete_product_transients', 'tribe_tickets_save_post' ) as $hook ) { add_action( $hook, array( self::class, 'invalidate_index' ), 20, 0 ); }
 		foreach ( array( 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ) as $hook ) { add_action( $hook, array( self::class, 'index_meta_changed' ), 20, 2 ); }
 		foreach ( array( 'before_delete_post', 'trashed_post', 'untrashed_post', 'set_object_terms' ) as $hook ) { add_action( $hook, array( self::class, 'index_post_changed' ), 20 ); }
 		foreach ( array( 'created_term', 'edited_term', 'delete_term' ) as $hook ) { add_action( $hook, array( self::class, 'index_term_changed' ), 20, 3 ); }
@@ -27,7 +27,7 @@ final class Catalog {
 	}
 	public static function index_meta_changed( $meta_id, $post_id ): void { self::index_post_changed( $post_id ); }
 	public static function index_post_changed( $post_id ): void {
-		if ( in_array( get_post_type( $post_id ), array( 'product', 'product_variation' ), true ) ) { self::invalidate_index(); }
+		if ( in_array( get_post_type( $post_id ), array( 'product', 'product_variation', 'global_product_addon' ), true ) ) { self::invalidate_index(); }
 	}
 	public static function index_term_changed( $term_id, $tt_id, $taxonomy ): void {
 		if ( in_array( $taxonomy, array( 'product_cat', 'product_type' ), true ) || 0 === strpos( (string) $taxonomy, 'pa_' ) ) { self::invalidate_index(); }
@@ -35,7 +35,7 @@ final class Catalog {
 	private static function index_revision(): string {
 		return md5( CART_CAT_VERSION . ':' . get_option( 'cart_cat_catalog_revision', '0' ) . ':' . floor( time() / self::INDEX_TTL ) );
 	}
-	/** Staff-only catalog hints. No account context, role pricing, add-ons, or cart data is cached. */
+	/** Staff-only catalog hints with no account pricing, add-on values, or cart data. */
 	public static function index( int $page = 0, string $revision = '', bool $check = false ) {
 		if ( $page < 0 || $page >= self::INDEX_MAX_PAGES ) { return self::error( 'catalog_page', 'Use a valid catalog page.' ); }
 		self::flush_index_invalidation();
@@ -56,21 +56,25 @@ final class Catalog {
 			$product = wc_get_product( $id );
 			if ( ! self::eligible( $product ) ) { continue; }
 			$price = $product->get_price( 'edit' ); $stock = $product->get_stock_status( 'edit' ); $terms = array( $product->get_name( 'edit' ), $product->get_sku( 'edit' ) );
+			$selected = $product;
+			$options = array();
 			if ( $product->is_type( 'variable' ) ) {
 				$children = $product->get_children();
 				if ( count( $children ) > 100 ) { $partial = true; continue; }
-				$prices = array(); $in_stock = false; $options = self::attribute_options( $product );
+				$prices = array(); $in_stock = false; $options = self::attribute_options( $product ); $available = array();
 				foreach ( $children as $child_id ) {
 					$child = wc_get_product( $child_id );
 					if ( ! self::eligible( $child ) || '' === $child->get_price( 'edit' ) ) { continue; }
 					foreach ( $child->get_variation_attributes() as $attribute => $value ) { if ( '' === $value && empty( $options[ $attribute ]['values'] ) ) { continue 2; } }
 					$prices[] = (float) $child->get_price( 'edit' ); $in_stock = $in_stock || 'outofstock' !== $child->get_stock_status( 'edit' );
 					$terms[] = $child->get_sku( 'edit' );
+					if ( $child->is_purchasable() && $child->is_in_stock() ) { $available[] = $child; }
 				}
 				if ( ! $prices ) { continue; }
 				$price = min( $prices ); $stock = $in_stock ? 'instock' : 'outofstock';
+				$selected = 1 === count( $available ) ? $available[0] : null;
 			} elseif ( '' === $price ) { continue; }
-			$products[] = array( 'id' => $product->get_id(), 'name' => $product->get_name( 'edit' ), 'sku' => $product->get_sku( 'edit' ), 'type' => $product->get_type(), 'price' => wc_format_decimal( $price ), 'stock_status' => $stock, 'search_terms' => implode( ' ', array_filter( $terms ) ) );
+			$products[] = array( 'id' => $product->get_id(), 'name' => $product->get_name( 'edit' ), 'sku' => $product->get_sku( 'edit' ), 'type' => $product->get_type(), 'price' => wc_format_decimal( $price ), 'stock_status' => $stock, 'search_terms' => implode( ' ', array_filter( $terms ) ), 'direct_add' => self::direct_add( $product, $selected, $options ) );
 		}
 		// A mutation during a build must never publish a mixed-generation index.
 		if ( ! hash_equals( $current, self::index_revision() ) ) { return self::error( 'catalog_changed', 'The catalog changed while loading. Search again.', 409 ); }
@@ -99,6 +103,8 @@ final class Catalog {
 				continue;
 			}
 			$price = $product->get_price( 'edit' ); $variation_count = null; $choose_variation = false;
+			$selected = $product;
+			$attribute_options = array();
 			if ( $product->is_type( 'variable' ) ) {
 				$attribute_options = self::attribute_options( $product );
 				$variations = self::available_variations( $product, $attribute_options );
@@ -108,8 +114,9 @@ final class Catalog {
 				$price = min( array_map( static function ( $variation ) { return (float) $variation->get_price( 'edit' ); }, $variations ) );
 				$available = array_values( array_filter( $variations, static function ( $variation ) { return $variation->is_in_stock(); } ) );
 				$variation_count = count( $available ); $choose_variation = 1 !== $variation_count;
+				$selected = 1 === $variation_count ? $available[0] : null;
 				if ( 1 === $variation_count ) {
-					foreach ( $available[0]->get_variation_attributes() as $key => $value ) {
+					foreach ( $selected->get_variation_attributes() as $key => $value ) {
 						if ( '' === $value && 1 !== count( $attribute_options[ $key ]['values'] ?? array() ) ) { $choose_variation = true; }
 					}
 				}
@@ -119,12 +126,48 @@ final class Catalog {
 				'id' => $product->get_id(), 'name' => $product->get_name(), 'sku' => $product->get_sku(), 'type' => $product->get_type(),
 				'price' => wc_format_decimal( $price ), 'stock_status' => $product->get_stock_status(),
 				'requires_configuration' => $choose_variation || is_wp_error( $addons ) || ! empty( $addons ), 'available_variation_count' => $variation_count,
+				'direct_add' => self::direct_add( $product, $selected, $attribute_options, $addons ),
 			);
 			if ( count( $products ) >= 30 ) {
 				break;
 			}
 		}
 		return array( 'products' => array_values( $products ) );
+	}
+
+	/** A search result can supply a fully determined selection. The quote still validates it. */
+	private static function direct_add( \WC_Product $product, ?\WC_Product $selected, array $attribute_options, $addons = null ): ?array {
+		if ( ! $selected || ! $selected->is_purchasable() || ! $selected->is_in_stock() ) {
+			return null;
+		}
+		$variation = $selected->is_type( 'variation' );
+		$attributes = array();
+		if ( $variation ) {
+			$fixed = $selected->get_variation_attributes();
+			foreach ( $attribute_options as $key => $option ) {
+				if ( ! empty( $fixed[ $key ] ) ) { continue; }
+				if ( 1 !== count( $option['values'] ) ) { return null; }
+				$attributes[ $key ] = $option['values'][0];
+			}
+		}
+		if ( array() !== ( $addons ?? self::addons( $product->get_id() ) ) ) {
+			return null;
+		}
+		$selection = array(
+			'variation_id' => $variation ? $selected->get_id() : 0,
+			'attributes' => (object) $attributes,
+			'sold_individually' => $product->is_sold_individually() || $selected->is_sold_individually(),
+			'quantity_per_line' => self::is_gift( $product ) ? 1 : null,
+		);
+		if ( $variation ) {
+			$selection['variation_label'] = self::variation_label( $selected );
+			$selection['variation_price'] = wc_format_decimal( $selected->get_price( 'edit' ) );
+		}
+		return $selection;
+	}
+
+	private static function variation_label( \WC_Product_Variation $variation ): string {
+		return wp_strip_all_tags( wc_get_formatted_variation( $variation, true, false, true ) ) ?: $variation->get_name();
 	}
 
 	public static function configuration( int $id ) {
@@ -169,7 +212,7 @@ final class Catalog {
 		if ( $product->is_type( 'variable' ) ) {
 			foreach ( self::available_variations( $product, $attribute_options ) as $variation ) {
 				$variations[] = array(
-					'id' => $variation->get_id(), 'label' => wp_strip_all_tags( wc_get_formatted_variation( $variation, true, false, true ) ) ?: $variation->get_name(),
+					'id' => $variation->get_id(), 'label' => self::variation_label( $variation ),
 					'attributes' => $variation->get_variation_attributes(), 'price' => wc_format_decimal( $variation->get_price( 'edit' ) ), 'in_stock' => $variation->is_in_stock(),
 				);
 			}

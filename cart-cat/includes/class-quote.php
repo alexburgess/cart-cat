@@ -3,6 +3,8 @@ namespace Cart_Cat;
 defined( 'ABSPATH' ) || exit;
 
 final class Quote {
+	public const SHIPPING_COMPED_META = '_cart_cat_shipping_comped';
+
 	public static function calculate( array $input, bool $fresh = false, bool $retain = false ) {
 		return self::with_quote( $input, $fresh, static function ( $quote ) use ( $retain ) {
 			if ( ! $retain ) { foreach ( array_keys( $quote ) as $key ) { if ( '_' === substr( $key, 0, 1 ) ) { unset( $quote[ $key ] ); } } }
@@ -10,17 +12,12 @@ final class Quote {
 		} );
 	}
 	public static function with_quote( array $input, bool $fresh, callable $callback ) {
-		$notes = array_key_exists( 'order_notes', $input ) ? $input['order_notes'] : '';
-		if ( ! is_string( $notes ) || strlen( $notes ) > 8000 ) { return self::error( 'order_notes', 'Enter an order note of 2,000 characters or fewer.' ); }
-		$notes = sanitize_textarea_field( str_replace( array( "\r\n", "\r" ), "\n", $notes ) );
-		$length = function_exists( 'mb_strlen' ) ? mb_strlen( $notes, 'UTF-8' ) : preg_match_all( '/./us', $notes );
-		if ( false === $length || $length > 2000 ) { return self::error( 'order_notes', 'Enter an order note of 2,000 characters or fewer.' ); }
-		$input['order_notes'] = $notes;
-		$visible = array_key_exists( 'order_notes_visible', $input ) ? $input['order_notes_visible'] : false;
-		if ( ! is_bool( $visible ) ) { return self::error( 'order_notes_visible', 'Choose whether the order note is visible to the customer.' ); }
-		$input['order_notes_visible'] = $visible;
+		$notes = Order_Notes::normalize( $input );
+		if ( is_wp_error( $notes ) ) { return $notes; }
+		if ( Order_Notes::is_split( $notes ) ) { unset( $input['order_notes'], $input['order_notes_visible'] ); }
+		$input = array_replace( $input, $notes );
 		$order_type = array_key_exists( 'order_type', $input ) ? $input['order_type'] : 'regular';
-		if ( ! in_array( $order_type, array( 'regular', 'somminar' ), true ) ) { return self::error( 'order_type', 'Choose a regular or SOMMinar order.' ); }
+		if ( ! Order_Type::valid( $order_type ) ) { return self::error( 'order_type', 'Choose a valid order type.' ); }
 		$input['order_type'] = $order_type;
 		$minutes = Stock_Hold::normalize( array_key_exists( 'hold_minutes', $input ) ? $input['hold_minutes'] : Stock_Hold::config()['default_minutes'] );
 		if ( is_wp_error( $minutes ) ) { return $minutes; }
@@ -40,9 +37,14 @@ final class Quote {
 		if ( ! is_numeric( $amount ) || ! is_finite( (float) $amount ) || (float) $amount < 0 || ! in_array( $discount['type'] ?? 'percent', array( 'percent', 'fixed' ), true ) || ! in_array( $discount['mode'] ?? 'add', array( 'add', 'replace' ), true ) ) { return self::error( 'discount', 'Enter a valid discount.' ); }
 		$input['discount'] = array( 'type' => $discount['type'] ?? 'percent', 'amount' => wc_format_decimal( $amount ), 'mode' => $discount['mode'] ?? 'add' );
 		if ( 'percent' === $input['discount']['type'] && (float) $amount > 100 ) { return self::error( 'discount', 'A percentage discount cannot exceed 100%.' ); }
-		$type = $input['fulfillment']['type'] ?? 'pickup';
+		$fulfillment = $input['fulfillment'] ?? array();
+		if ( ! is_array( $fulfillment ) ) { return self::error( 'fulfillment', 'Choose pickup or shipping.' ); }
+		$type = $fulfillment['type'] ?? 'pickup';
 		if ( ! in_array( $type, array( 'pickup', 'shipping' ), true ) ) { return self::error( 'fulfillment', 'Choose pickup or shipping.' ); }
 		$input['fulfillment']['type'] = $type;
+		$comp_shipping = self::normalize_comp_shipping( $fulfillment );
+		if ( is_wp_error( $comp_shipping ) ) { return $comp_shipping; }
+		if ( ! $comp_shipping ) { unset( $input['fulfillment']['comp_shipping'] ); }
 		if ( class_exists( 'Quantity_Crab_Discounts' ) && ! defined( 'Quantity_Crab_Discounts::CUSTOMER_CONTEXT_VERSION' ) ) { return self::error( 'quantity_compatibility', 'Quantity Crab needs the Cart Cat compatibility update before orders can be calculated.' ); }
 		$customer = Customers::resolve( (array) ( $input['customer'] ?? array() ), $fresh );
 		if ( is_wp_error( $customer ) ) { return $customer; }
@@ -55,6 +57,13 @@ final class Quote {
 			return is_wp_error( $quote ) ? $quote : $callback( $quote );
 		} );
 	}
+	public static function normalize_comp_shipping( array $fulfillment ) {
+		if ( array_key_exists( 'comp_shipping', $fulfillment ) && ! is_bool( $fulfillment['comp_shipping'] ) ) {
+			return self::error( 'comp_shipping', 'Choose whether to make shipping complimentary.' );
+		}
+		return 'shipping' === ( $fulfillment['type'] ?? 'pickup' ) && ( $fulfillment['comp_shipping'] ?? false );
+	}
+
 	/** Prices use the shop's catalog tax convention, just like native WooCommerce prices. */
 	public static function normalize_price_override( $override ) {
 		if ( null === $override ) { return null; }
@@ -71,12 +80,20 @@ final class Quote {
 			$message = 'percent' === $type ? 'Enter an item discount between 0% and 100%.' : 'Enter an item price between zero and 99,999,999.';
 			return self::error( 'price_override', $message );
 		}
-		return array( 'type' => $type, 'value' => 'fixed' === $type ? self::money( $amount ) : wc_format_decimal( $amount ) );
+		$normalized = array( 'type' => $type, 'value' => 'fixed' === $type ? self::money( $amount ) : wc_format_decimal( $amount ) );
+		if ( array_key_exists( 'mode', $override ) ) {
+			if ( 'percent' !== $type || 'total' !== $override['mode'] ) {
+				return self::error( 'price_override', 'Choose a valid item pricing mode.' );
+			}
+			$normalized['mode'] = 'total';
+		}
+		return $normalized;
 	}
 	private static function build( $cart, array $customer, array $input ) {
 		$notices = array();
 		$pickup = 'pickup' === $input['fulfillment']['type'];
 		$needs_shipping = $cart->needs_shipping();
+		if ( ! $needs_shipping ) { unset( $input['fulfillment']['comp_shipping'] ); }
 		$chosen = (array) ( $input['fulfillment']['rates'] ?? array() );
 		$pickup_id = '';
 		if ( $pickup ) {
@@ -99,6 +116,10 @@ final class Quote {
 			$address_error = self::validate_address( $customer['shipping'] ?? array() );
 			if ( $address_error ) { $notices[] = $address_error; }
 			if ( self::vinoshipper_required( $cart, $customer['shipping'] ?? array() ) ) { return self::error( 'vinoshipper', 'This shipment requires Vinoshipper verification. Complete it through the existing website checkout.', array( 'checkout_url' => wc_get_checkout_url() ) ); }
+			// An isolated Woo session has no previous package keys and reruns default selection.
+			add_filter( 'woocommerce_shipping_chosen_method', static function ( $default, $rates, $selected ) {
+				return is_string( $selected ) && isset( $rates[ $selected ] ) ? $selected : $default;
+			}, PHP_INT_MAX, 3 );
 		}
 		WC()->session->set( 'chosen_shipping_methods', $chosen );
 		// Keep eligible provider rates and all existing package eligibility filters.
@@ -109,11 +130,49 @@ final class Quote {
 			}
 			return $rates;
 		}, PHP_INT_MAX );
+		$waived_rates = array();
+		if ( ! empty( $input['fulfillment']['comp_shipping'] ) ) {
+			add_filter( 'woocommerce_shipping_packages', static function ( $packages ) use ( &$waived_rates ) {
+				$waived_rates = array();
+				foreach ( $packages as $index => &$package ) {
+					if ( empty( $package['rates'] ) ) { continue; }
+					$selected = wc_get_chosen_shipping_method_for_package( $index, $package );
+					$rate = $package['rates'][ $selected ] ?? null;
+					if ( ! $rate instanceof \WC_Shipping_Rate ) { continue; }
+					$cost = (float) $rate->get_cost();
+					$taxes = wc_add_number_precision_deep( $rate->get_taxes(), false );
+					$tax = (float) wc_remove_number_precision( \WC_Cart_Totals::get_rounded_items_total( $taxes ) );
+					if ( 0.0 === $cost && 0.0 === $tax ) { continue; }
+					$waived_rates[ $index ][ $selected ] = array( 'cost' => $cost, 'tax' => $tax );
+					// Keep the native method and its metadata while leaving the original cached rate intact.
+					$rate = clone $rate;
+					$rate->set_cost( 0 );
+					$rate->set_taxes( array() );
+					$rate->add_meta_data( self::SHIPPING_COMPED_META, 'yes' );
+					$rate->add_meta_data( '_cart_cat_shipping_original', self::money( $cost ) );
+					$rate->add_meta_data( '_cart_cat_shipping_original_tax', self::money( $tax ) );
+					$package['rates'][ $selected ] = $rate;
+				}
+				unset( $package );
+				return $packages;
+			}, PHP_INT_MAX );
+		}
 		$discount = $input['discount'];
+		$has_total_price_override = (bool) array_filter( $input['lines'], static function ( $line ) {
+			return 'total' === ( $line['price_override']['mode'] ?? '' );
+		} );
 		if ( (float) $discount['amount'] > 0 ) {
 			add_filter( 'woocommerce_get_shop_coupon_data', static function ( $data, $code ) use ( $discount ) {
 				return 'cart-cat-staff-discount' === $code ? array( 'id' => 0, 'code' => $code, 'discount_type' => 'percent' === $discount['type'] ? 'percent' : 'fixed_cart', 'amount' => $discount['amount'], 'individual_use' => false, 'virtual' => true ) : $data;
 			}, 10, 2 );
+			if ( $has_total_price_override ) {
+				add_filter( 'woocommerce_coupon_get_items_to_apply', static function ( $items, $coupon ) {
+					if ( 'cart-cat-staff-discount' !== $coupon->get_code() ) { return $items; }
+					return array_filter( $items, static function ( $item ) {
+						return 'total' !== ( $item->object['_cart_cat_price_override']['mode'] ?? '' );
+					} );
+				}, PHP_INT_MAX, 2 );
+			}
 			$cart->set_applied_coupons( array( 'cart-cat-staff-discount' ) );
 		}
 		$packing_problems = array();
@@ -128,15 +187,22 @@ final class Quote {
 			}
 		}, PHP_INT_MAX, 2 );
 		$cart->calculate_totals();
-		if ( 'fixed' === $discount['type'] && (float) $discount['amount'] > (float) $cart->get_subtotal() + 0.000001 ) { return self::error( 'discount', 'The discount cannot exceed the product subtotal.' ); }
+		$fixed_discount_limit = (float) $cart->get_subtotal();
+		if ( ! $has_total_price_override && 'fixed' === $discount['type'] && (float) $discount['amount'] > $fixed_discount_limit + 0.000001 ) { return self::error( 'discount', 'The discount cannot exceed the product subtotal.' ); }
 		$rates = array();
 		$packages = WC()->shipping()->get_packages();
 		$chosen = (array) WC()->session->get( 'chosen_shipping_methods', array() );
 		$shipping_available = ! $needs_shipping || (bool) $packages;
+		$shipping_original = 0.0; $shipping_original_tax = 0.0;
 		foreach ( $packages as $index => $package ) {
 			$options = array();
 			foreach ( $package['rates'] as $id => $rate ) {
-				$options[] = array( 'id' => $id, 'label' => wp_strip_all_tags( $rate->get_label() ), 'cost' => self::money( $rate->get_cost() ), 'selected' => ( $chosen[ $index ] ?? '' ) === $id );
+				$waived = $waived_rates[ $index ][ $id ] ?? null;
+				$options[] = array( 'id' => $id, 'label' => wp_strip_all_tags( $rate->get_label() ), 'cost' => self::money( $waived['cost'] ?? $rate->get_cost() ), 'selected' => ( $chosen[ $index ] ?? '' ) === $id );
+				if ( $waived && ( $chosen[ $index ] ?? '' ) === $id ) {
+					$shipping_original += $waived['cost'];
+					$shipping_original_tax += $waived['tax'];
+				}
 			}
 			if ( ! $options ) { $notices = array_merge( $notices, $packing_problems ?: array( 'No eligible shipping service is available for this address and order.' ) ); }
 			if ( ! isset( $package['rates'][ $chosen[ $index ] ?? '' ] ) ) { $shipping_available = false; }
@@ -160,15 +226,22 @@ final class Quote {
 			self::collect_automatic_discounts( $automatic_discounts, $item, $savings );
 			$meta = apply_filters( 'woocommerce_get_item_data', array(), $item );
 			$line = array( 'key' => $key, 'name' => $item['data']->get_name(), 'quantity' => $item['quantity'], 'subtotal' => self::money( $catalog ), 'total' => self::money( $item['line_total'] ), 'tax' => self::money( $item['line_tax'] ), 'automatic_savings' => self::money( $savings ), 'meta' => array_map( static function ( $m ) { return array( 'key' => wp_strip_all_tags( $m['key'] ?? $m['name'] ?? '' ), 'value' => wp_strip_all_tags( $m['display'] ?? $m['value'] ?? '' ) ); }, $meta ) );
+			$line['effective_discount_percent'] = self::effective_discount_percent( $item, $discount );
 			if ( isset( $item['_cart_cat_price_override'] ) ) {
 				$has_price_override = true;
 				$baseline = (float) self::money( $before_override );
 				$line['automatic_savings'] = self::money( (float) $line['subtotal'] - $baseline );
 				$line['price_override'] = $item['_cart_cat_price_override'];
 				$line['price_adjustment'] = self::money( (float) self::money( $item['line_subtotal'] ) - $baseline );
+				if ( 'fixed' === $discount['type'] && 'total' === ( $line['price_override']['mode'] ?? '' ) ) {
+					// Cap applies to the original cart size. Woo may allocate less across eligible lines.
+					$subtotals = wc_add_number_precision_deep( array( $before_override, -$item['line_subtotal'] ) );
+					$fixed_discount_limit += wc_remove_number_precision( \WC_Cart_Totals::get_rounded_items_total( $subtotals ) );
+				}
 			}
 			$lines[] = $line;
 		}
+		if ( $has_total_price_override && 'fixed' === $discount['type'] && (float) $discount['amount'] > $fixed_discount_limit + 0.000001 ) { return self::error( 'discount', 'The discount cannot exceed the product subtotal.' ); }
 		$quote = array( 'currency' => get_woocommerce_currency(), 'decimals' => wc_get_price_decimals(), 'lines' => $lines, 'totals' => array( 'subtotal' => self::money( $catalog_total ), 'automatic_savings' => self::money( $automatic ), 'discount' => self::money( $cart->get_discount_total() ), 'shipping' => self::money( $cart->get_shipping_total() ), 'fees' => self::money( $cart->get_fee_total() ), 'tax' => self::money( $cart->get_total_tax() ), 'total' => self::money( $cart->get_total( 'edit' ) ) ), 'rates' => $rates, 'heat_hold' => $hold, 'customer' => array( 'name' => trim( ( $customer['first_name'] ?? '' ) . ' ' . ( $customer['last_name'] ?? '' ) ), 'roles' => $customer['roles'], 'sources' => $customer['sources'] ?? array() ), 'can_submit' => ! $notices, 'notices' => array_values( array_unique( $notices ) ) );
 		$square_scope = Square::scope();
 		if ( $has_price_override ) {
@@ -180,10 +253,29 @@ final class Quote {
 		$quote['hold_minutes'] = $input['hold_minutes'];
 		$quote['order_type'] = $input['order_type'];
 		$quote['shipping_status'] = ! $needs_shipping ? 'not_required' : ( $shipping_available ? 'available' : 'unavailable' );
+		if ( $shipping_available && ( 0.0 !== $shipping_original || 0.0 !== $shipping_original_tax ) ) {
+			$quote['shipping_comped'] = true;
+			$quote['shipping_original'] = self::money( $shipping_original );
+			$quote['shipping_original_tax'] = self::money( $shipping_original_tax );
+		}
 		$quote['hash'] = hash_hmac( 'sha256', wp_json_encode( array( $input, $quote, $customer['woo_id'], $customer['roles'], $customer['square_id'] ?? '', $square_scope ) ), wp_salt( 'auth' ) );
 		$quote['_square_scope'] = $square_scope;
 		$quote['_cart'] = $cart; $quote['_customer'] = $customer; $quote['_input'] = $input; $quote['_packages'] = $packages; $quote['_chosen'] = $chosen;
 		return $quote;
+	}
+	/** Discount on the merchandise component of a single unit after automatic pricing. */
+	private static function effective_discount_percent( array $item, array $discount ): string {
+		$override = $item['_cart_cat_price_override'] ?? null;
+		if ( 'total' === ( $override['mode'] ?? '' ) ) { return $override['value']; }
+		if ( null === $override && 'percent' === $discount['type'] ) { return wc_format_decimal( (float) $discount['amount'] ); }
+		$unit = (float) $item['data']->get_price( 'edit' );
+		$addons = (float) $item['_cart_cat_addon_unit'];
+		$baseline = ( $item['_cart_cat_before_override'] ?? $unit ) - $addons;
+		if ( $baseline <= 0 ) { return '0'; }
+		// Use the realized line discount as the proportional coupon share on merchandise.
+		$remaining = $item['line_subtotal'] > 0 ? $item['line_total'] / $item['line_subtotal'] : 1;
+		$percent = ( 1 - ( $unit - $addons ) * $remaining / $baseline ) * 100;
+		return wc_format_decimal( max( 0, min( 100, $percent ) ) );
 	}
 	/** Attribute actual pre-tax savings to the native winning price rule. */
 	private static function collect_automatic_discounts( array &$discounts, array $item, float $savings ): void {

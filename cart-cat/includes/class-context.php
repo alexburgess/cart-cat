@@ -108,7 +108,7 @@ final class Context {
 			// Quantity Crab preserves the upstream modifier price when its case
 			// tier wins. Any role savings on a percentage add-on still belong to Addify.
 			$line['_cart_cat_role_addon_savings_unit'] = max( 0.0, $addon_base - $addon_price );
-			if ( isset( $line['_cart_cat_price_override'] ) ) { $line['_cart_cat_addon_unit'] = $addon_price; }
+			$line['_cart_cat_addon_unit'] = $addon_price;
 			$line['data']->set_price( $price + $addon_price );
 		}
 		unset( $line );

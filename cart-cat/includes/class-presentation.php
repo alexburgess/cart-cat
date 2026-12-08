@@ -48,6 +48,13 @@ final class Presentation {
 			$totals['shipping']['label'] = 'Pickup:';
 			$totals['shipping']['value'] = 0.0 === $amount ? 'Complimentary' : wc_price( $amount, array( 'currency' => $order->get_currency() ) );
 			unset( $totals['shipping']['meta'] );
+		} elseif ( isset( $totals['shipping'] ) && 0.0 === (float) $order->get_shipping_total() && 0.0 === (float) $order->get_shipping_tax() ) {
+			foreach ( $order->get_items( 'shipping' ) as $item ) {
+				if ( 'yes' !== $item->get_meta( Quote::SHIPPING_COMPED_META ) ) { continue; }
+				$method = self::text( $order->get_shipping_method() );
+				$totals['shipping']['value'] = '' === $method ? 'Complimentary' : 'Complimentary via ' . esc_html( $method );
+				break;
+			}
 		}
 		return null !== self::invoice_frame( $order ) ? self::customer_pricing( $order, $tax_display, $totals )['totals'] : $totals;
 	}

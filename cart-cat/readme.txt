@@ -3,7 +3,7 @@ Requires at least: 6.5
 Requires PHP: 8.1
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.1.16
+Stable tag: 0.1.23
 
 Prepare WooCommerce customer orders with store pricing, fulfillment, tax, and Square payment.
 
@@ -13,6 +13,27 @@ Cart Cat is a staff-only order preparation screen for WooCommerce administrators
 Install the supplied Quantity Crab and SquareWooSync compatibility changes before enabling payments. Use HTTPS and validate in a Square Sandbox staging environment before production release. Full installation and validation notes are included in the delivery bundle.
 
 == Changelog ==
+
+= 0.1.23 =
+Add Form Orders with reusable order patterns, drag reordering, numbered and letter keyboard shortcuts, and confirmation after each successful product add. Start the next customer from the same pattern.
+Edit products and quantities in the Order summary on both order screens. Enter separate Staff Notes and a Note to customer. Save as draft prompts for an optional name.
+
+= 0.1.22 =
+Add products immediately when no options are needed. Add space above Order type and hide the delivery selector when pickup has a single option.
+
+= 0.1.21 =
+The percentage editor starts at the line's current discount. A new percentage sets the total discount on the automatically priced product, including its cart-wide discount. Existing saved price adjustments retain their pricing until edited.
+Product search keeps the query and matching products visible after you add an item, so you can add several items from the same search.
+Use Comp shipping to waive the selected shipping service's charge and shipping tax. The carrier service stays on the order and the selection carries through saved drafts.
+
+= 0.1.20 =
+On Cloud Wine can resend a proposal, correct the order email address, and review the Cart Cat payment deadline.
+
+= 0.1.18 =
+Edit individual cart lines to apply a percentage discount or set a custom unit price. Restore automatic pricing with Reset price. Drafts and prepared orders retain item adjustments.
+
+= 0.1.17 =
+Choose Regular Order, SOMMinar Order, or Club Order in Cart Cat and on existing Cart Cat orders in WooCommerce. The Club label appears in On Cloud Wine while the order keeps its Cart Cat payment and fulfillment workflow.
 
 = 0.1.16 =
 Match every customer search word before limiting results and accept verified canonical Square merge responses. Include the SOMMinar Order checkbox pill below pickup and shipping, with its duotone graduation-cap icon.

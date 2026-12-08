@@ -27,11 +27,8 @@ final class Stock_Hold {
 		$order->update_meta_data( '_cart_cat_expires_at', time() + $minutes * MINUTE_IN_SECONDS );
 	}
 	/** Save the confirmed email hold and request together with native stock reservations. */
-	public static function confirm_email( $order, int $minutes, int $deadline ) {
-		global $wpdb;
-		if ( ! Payment_Lock::owned( $order->get_id() ) ) { return new \WP_Error( 'cart_cat_payment_busy', 'The order is being updated. Reload it before sending the email.', array( 'status' => 409 ) ); }
-		if ( false === $wpdb->query( 'START TRANSACTION' ) ) { return new \WP_Error( 'cart_cat_stock_hold', 'The stock hold could not be updated. No email was sent.', array( 'status' => 409 ) ); }
-		try {
+	public static function confirm_email( $order, int $minutes, int $deadline, bool $save_order = false ) {
+		$result = self::write_email_state( $order, static function () use ( $order, $minutes, $deadline, $save_order ) {
 			$order->update_meta_data( '_cart_cat_hold_minutes', $minutes );
 			$order->update_meta_data( '_cart_cat_expires_at', $deadline );
 			$input = $order->get_meta( '_cart_cat_input' );
@@ -46,7 +43,24 @@ final class Stock_Hold {
 				wc_reserve_stock_for_order( $order );
 			}
 			if ( ! Payment_Lock::owned( $order->get_id() ) ) { throw new \RuntimeException( 'Order lock was lost.' ); }
-			$order->save_meta_data();
+			if ( $save_order ) { $order->save(); } else { $order->save_meta_data(); }
+		} );
+		if ( is_wp_error( $result ) ) { return $result; }
+		self::schedule( $order );
+		return true;
+	}
+	/** Restore the previous recipient and link after a definitive mail rejection. */
+	public static function restore_email_order( $order ) {
+		return self::write_email_state( $order, static function () use ( $order ) { $order->save(); } );
+	}
+	private static function write_email_state( $order, callable $write ) {
+		global $wpdb;
+		if ( ! Payment_Lock::owned( $order->get_id() ) ) { return new \WP_Error( 'cart_cat_payment_busy', 'The order is being updated. Reload it before sending the email.', array( 'status' => 409 ) ); }
+		$failed = static function () { return new \WP_Error( 'cart_cat_stock_hold', 'The stock hold could not be updated. The previous deadline remains; no email was sent.', array( 'status' => 409 ) ); };
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) { return $failed(); }
+		try {
+			$write();
+			if ( ! Payment_Lock::owned( $order->get_id() ) ) { throw new \RuntimeException( 'Order lock was lost.' ); }
 			if ( false === $wpdb->query( 'COMMIT' ) ) { throw new \RuntimeException( 'Stock hold commit failed.' ); }
 		} catch ( \Throwable $error ) {
 			$wpdb->query( 'ROLLBACK' );
@@ -58,9 +72,8 @@ final class Stock_Hold {
 				if ( class_exists( $class ) && method_exists( $class, 'clear_cached_data' ) ) { wc_get_container()->get( $class )->clear_cached_data( array( $id ) ); }
 			}
 			$order->read_meta_data( true );
-			return new \WP_Error( 'cart_cat_stock_hold', 'The stock hold could not be updated. The previous deadline remains; no email was sent.', array( 'status' => 409 ) );
+			return $failed();
 		}
-		self::schedule( $order );
 		return true;
 	}
 	public static function payment_status( $order ): string {
