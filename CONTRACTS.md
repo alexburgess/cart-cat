@@ -92,7 +92,7 @@ POST `/shipping/validate-address` accepts `{address:{address_1,address_2,city,st
 Suggestions require explicit staff acceptance. ZIP+4 and multiple returned candidates are preserved; PR remains in Woo country form; entered or suggested PO boxes are rejected. An omitted apartment/suite is kept with a review warning, not marked verified. Google search and manual editing remain available. Address changes, customer/draft replacement, fulfillment switches and builder locks invalidate pending or displayed UPS results. Applying a suggestion preserves recipient identity/contact and requotes rates/taxes through the existing flow. Validation is advisory, separate from order preparation and shipping eligibility, and is not a delivery guarantee.
 
 
-## Shipping without wine (0.1.24)
+## Shipping without wine (0.1.25)
 
 `Shipping_Rules` hooks the WooCommerce UPS filters `woocommerce_shipping_ups_skip_item_box_packing`, `_boxpack_before_pack`, `_package_requests` and `_request`, plus `woocommerce_cart_shipping_packages` and `woocommerce_package_rates`, sitewide. Wine detection matches On Cloud Wine: the `wine` category tree plus `pupel_shipping_product_contains_wine` (and `cart_cat_product_contains_wine`). Estimated packages carry `cart_cat_estimated`; their rates carry `_cart_cat_estimated_dimensions` meta. The fallback method id is `cart_cat_estimate`.
 

@@ -1,6 +1,6 @@
-# Cart Cat 0.1.24
+# Cart Cat 0.1.25
 
-## Version 0.1.24: shipping items without wine
+## Version 0.1.25: shipping items without wine
 
 Wine and non-wine products now ship differently on the website checkout and in Cart Cat. A product is wine when it is in the `wine` product category or one of its subcategories, the same rule On Cloud Wine uses for labels.
 

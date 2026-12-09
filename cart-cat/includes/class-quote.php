@@ -57,6 +57,9 @@ final class Quote {
 				$result = Catalog::add_to_cart( $cart, $line );
 				if ( is_wp_error( $result ) ) { return $result; }
 			}
+			$stock_error = Catalog::check_bundle_stock( $cart );
+			if ( $stock_error ) { return $stock_error; }
+			add_filter( 'heat_hold_horse_product_is_wine', array( self::class, 'bundle_has_heat_hold_wine' ), 10, 3 );
 			$quote = self::build( $cart, $customer, $input );
 			return is_wp_error( $quote ) ? $quote : $callback( $quote );
 		} );
@@ -120,6 +123,17 @@ final class Quote {
 			$address_error = self::validate_address( $customer['shipping'] ?? array() );
 			if ( $address_error ) { $notices[] = $address_error; }
 			if ( self::vinoshipper_required( $cart, $customer['shipping'] ?? array() ) ) { return self::error( 'vinoshipper', 'This shipment requires Vinoshipper verification. Complete it through the existing website checkout.', array( 'checkout_url' => wc_get_checkout_url() ) ); }
+			foreach ( $cart->get_cart() as $item ) {
+				if ( $item['data'] instanceof \Bundle_Bee_Product ) {
+					add_filter( 'woocommerce_shipping_methods', static function ( $methods ) {
+						if ( \WC_Shipping_UPS::class === ( $methods['ups'] ?? null ) && class_exists( \WC_Shipping_UPS::class ) ) {
+							$methods['ups'] = Ups_Shipping::class;
+						}
+						return $methods;
+					}, PHP_INT_MAX );
+					break;
+				}
+			}
 			// An isolated Woo session has no previous package keys and reruns default selection.
 			add_filter( 'woocommerce_shipping_chosen_method', static function ( $default, $rates, $selected ) {
 				return is_string( $selected ) && isset( $rates[ $selected ] ) ? $selected : $default;
@@ -192,7 +206,8 @@ final class Quote {
 		add_action( 'woocommerce_after_get_rates_for_package', static function ( $package, $method ) use ( &$packing_problems ) {
 			if ( 'ups' !== $method->id || ! empty( $method->rates ) ) { return; }
 			$fields = 'box_packing' === $method->get_option( 'packing_method', 'per_item' ) ? array( 'weight', 'length', 'width', 'height' ) : array( 'weight' );
-			foreach ( $package['contents'] as $item ) {
+			$contents = $method instanceof Ups_Shipping ? $method->packing_contents() : $package['contents'];
+			foreach ( $contents as $item ) {
 				$product = $item['data']; if ( ! $product->needs_shipping() ) { continue; }
 				$missing = array();
 				foreach ( $fields as $field ) { $getter = 'get_' . $field; if ( ! (float) $product->$getter() ) { $missing[] = $field; } }
@@ -346,12 +361,37 @@ final class Quote {
 		if ( ! class_exists( '\\VinoshipperVole\\Settings' ) ) { return false; }
 		$settings = new \VinoshipperVole\Settings();
 		if ( ! $settings->enabled() || 'US' !== ( $address['country'] ?? '' ) || ! in_array( $address['state'] ?? '', $settings->states(), true ) ) { return false; }
-		$category = (int) $settings->get( 'wine_category_id' );
-		$children = get_term_children( $category, 'product_cat' );
-		$ids = array_merge( array( $category ), is_wp_error( $children ) ? array() : $children );
-		foreach ( $cart->get_cart() as $item ) { if ( has_term( $ids, 'product_cat', $item['product_id'] ) ) { return true; } }
+		$ids = self::wine_categories( (int) $settings->get( 'wine_category_id' ) );
+		foreach ( $cart->get_cart() as $item ) {
+			if ( has_term( $ids, 'product_cat', $item['product_id'] ) || self::bundle_has_wine( $item['data'] ?? null, $ids ) ) {
+				return true;
+			}
+		}
 		return false;
 	}
+
+	public static function bundle_has_heat_hold_wine( bool $is_wine, \WC_Product $product, int $category ): bool {
+		return $is_wine || ( $category > 0 && $product instanceof \Bundle_Bee_Product && self::bundle_has_wine( $product, self::wine_categories( $category ), true ) );
+	}
+
+	private static function wine_categories( int $category ): array {
+		$children = get_term_children( $category, 'product_cat' );
+		return array_merge( array( $category ), is_wp_error( $children ) ? array() : $children );
+	}
+
+	private static function bundle_has_wine( $product, array $categories, bool $shippable_only = false ): bool {
+		if ( ! $product instanceof \Bundle_Bee_Product ) {
+			return false;
+		}
+		foreach ( $product->get_components() as $row ) {
+			$component = wc_get_product( $row['product_id'] );
+			if ( $component && ( ! $shippable_only || $component->needs_shipping() ) && has_term( $categories, 'product_cat', $component->get_parent_id() ?: $component->get_id() ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static function heat_hold( array $input ) {
 		$result = array( 'required' => false, 'choices' => array(), 'choice' => $input['fulfillment']['heat_hold_choice'] ?? '' );
 		if ( ! class_exists( 'Heat_Hold_Horse_Checkout' ) || 'shipping' !== $input['fulfillment']['type'] ) { return $result; }

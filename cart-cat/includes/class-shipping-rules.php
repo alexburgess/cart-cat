@@ -41,6 +41,13 @@ final class Shipping_Rules {
 			$children = $wine ? get_term_children( $wine->term_id, 'product_cat' ) : array();
 			$ids = $wine ? array_map( 'intval', array_merge( array( $wine->term_id ), is_wp_error( $children ) ? array() : $children ) ) : array();
 		}
+		// A Bundle Bee kit is wine when any bottle inside it is wine; the kit itself is often uncategorized.
+		if ( $product instanceof \Bundle_Bee_Product ) {
+			foreach ( $product->get_components() as $row ) {
+				$component = wc_get_product( (int) ( $row['product_id'] ?? 0 ) );
+				if ( $component && ! $component instanceof \Bundle_Bee_Product && self::is_wine( $component ) ) { return true; }
+			}
+		}
 		$id = $product->get_parent_id() ?: $product->get_id();
 		$categories = wp_get_post_terms( $id, 'product_cat', array( 'fields' => 'ids' ) );
 		$detected = ! is_wp_error( $categories ) && (bool) array_intersect( $ids, array_map( 'intval', $categories ) );

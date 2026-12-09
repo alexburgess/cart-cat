@@ -18,6 +18,8 @@ namespace {
 		public function set_weight( $v ) { $this->d['weight'] = $v; } public function set_length( $v ) { $this->d['length'] = $v; }
 		public function set_width( $v ) { $this->d['width'] = $v; } public function set_height( $v ) { $this->d['height'] = $v; }
 	}
+	class Bundle_Bee_Product extends WC_Product { public array $rows = array(); public function get_components(): array { return $this->rows; } }
+	function wc_get_product( $id ) { return $GLOBALS['cc_products'][ $id ] ?? false; }
 	function is_wp_error( $v ) { return $v instanceof WP_Error; }
 	function get_term_by( $f, $v ) { return 'wine' === $v ? (object) array( 'term_id' => 10 ) : false; }
 	function get_term_children( $id ) { return 10 === (int) $id ? array( 11, 12 ) : array(); }
@@ -49,6 +51,10 @@ namespace {
 	$GLOBALS['cc_terms'] = array( 1 => array( 117, 95 ), 2 => array( 12 ) );
 	check( ! Shipping_Rules::is_wine( $ornament ), 'ornament is not wine' );
 	check( Shipping_Rules::is_wine( $wine ), 'wine subcategory is wine' );
+	$GLOBALS['cc_products'] = array( 1 => $ornament, 2 => $wine );
+	$wineKit = new \Bundle_Bee_Product( 50, array( 'name' => 'Sparkling Kit' ) ); $wineKit->rows = array( array( 'product_id' => 2, 'quantity' => 2 ), array( 'product_id' => 1, 'quantity' => 1 ) );
+	$giftKit = new \Bundle_Bee_Product( 51, array( 'name' => 'Ornament set' ) ); $giftKit->rows = array( array( 'product_id' => 1, 'quantity' => 3 ) );
+	check( Shipping_Rules::is_wine( $wineKit ) && ! Shipping_Rules::is_wine( $giftKit ), 'bundles with wine count as wine' );
 	$ornaments = array( 'contents' => array( array( 'data' => $ornament, 'quantity' => 3 ) ) );
 	$mixed = array( 'contents' => array( array( 'data' => $ornament, 'quantity' => 1 ), array( 'data' => $wine, 'quantity' => 1 ) ) );
 	check( ! Shipping_Rules::package_has_wine( $ornaments ) && Shipping_Rules::package_has_wine( $mixed ), 'package wine detection' );
