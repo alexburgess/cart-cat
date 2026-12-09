@@ -19,7 +19,7 @@ Ship items without wine properly. UPS quotes for packages without wine no longer
 Add live USPS rates through the store's Shippo account for orders without wine (add "USPS (Shippo live rates)" to a shipping zone).
 Products missing weight or size are quoted with their Catalog Canary rule sizes. If none applies, a configurable "Shipping (estimate)" charge ($15 by default) is offered and the order is noted for staff.
 Cart Cat shows the On Cloud Wine shipping box for each order and lets staff choose another box or a custom package. For a custom package, staff can enter its size and total weight so UPS and USPS quote that exact package; the size is noted on the order for On Cloud Wine. Staff can enter missing weight and size and save them to the product without leaving Cart Cat.
-Bundles that contain wine count as wine: they keep the adult signature and are never offered USPS.
+Bundles that contain wine count as wine: they keep the adult signature, are never offered USPS and never get the shipping estimate. Shipping details list a bundle's items that are missing a size.
 
 = 0.1.24 =
 Add fixed Bundle Bee products to staff orders. Validate constituent stock and apply wine shipping rules to the bottles inside each bundle.

@@ -72,7 +72,12 @@ final class Packaging {
 		$count = 0;
 		foreach ( $cart->get_cart() as $item ) {
 			$product = $item['data'] ?? null;
-			if ( $product instanceof \WC_Product && $product->needs_shipping() && Shipping_Rules::is_wine( $product, $item ) ) { $count += (int) $item['quantity']; }
+			if ( ! $product instanceof \WC_Product || ! $product->needs_shipping() ) { continue; }
+			if ( ! $product instanceof \Bundle_Bee_Product ) { if ( Shipping_Rules::is_wine( $product, $item ) ) { $count += (int) $item['quantity']; } continue; }
+			// A bundle counts each wine bottle inside it.
+			foreach ( Shipping_Rules::packed_products( $product ) as list( $component, $per_line ) ) {
+				if ( Shipping_Rules::is_wine( $component ) ) { $count += (int) $item['quantity'] * $per_line; }
+			}
 		}
 		return $count;
 	}

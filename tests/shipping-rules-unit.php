@@ -55,6 +55,10 @@ namespace {
 	$wineKit = new \Bundle_Bee_Product( 50, array( 'name' => 'Sparkling Kit' ) ); $wineKit->rows = array( array( 'product_id' => 2, 'quantity' => 2 ), array( 'product_id' => 1, 'quantity' => 1 ) );
 	$giftKit = new \Bundle_Bee_Product( 51, array( 'name' => 'Ornament set' ) ); $giftKit->rows = array( array( 'product_id' => 1, 'quantity' => 3 ) );
 	check( Shipping_Rules::is_wine( $wineKit ) && ! Shipping_Rules::is_wine( $giftKit ), 'bundles with wine count as wine' );
+	$stopper = new WC_Product( 3, array( 'name' => 'Stopper' ) ); $GLOBALS['cc_products'][3] = $stopper;
+	$wineKit->rows[] = array( 'product_id' => 3, 'quantity' => 1 );
+	check( 3 === count( Shipping_Rules::packed_products( $wineKit ) ) && 2 === Shipping_Rules::packed_products( $wineKit )[0][1], 'bundle packs its components' );
+	check( 2 === Packaging::bottles( new Cart( array( array( 'data' => $wineKit, 'quantity' => 1 ) ) ) ), 'bundle bottles counted' );
 	$ornaments = array( 'contents' => array( array( 'data' => $ornament, 'quantity' => 3 ) ) );
 	$mixed = array( 'contents' => array( array( 'data' => $ornament, 'quantity' => 1 ), array( 'data' => $wine, 'quantity' => 1 ) ) );
 	check( ! Shipping_Rules::package_has_wine( $ornaments ) && Shipping_Rules::package_has_wine( $mixed ), 'package wine detection' );

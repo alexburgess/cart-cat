@@ -46,11 +46,13 @@ class Shipping_Usps extends \WC_Shipping_Method {
 		$items = array();
 		$measured = is_array( $package['cart_cat_parcel'] ?? null ) ? $package['cart_cat_parcel'] : null;
 		foreach ( $measured ? array() : (array) ( $package['contents'] ?? array() ) as $item ) {
-			$product = $item['data'] ?? null;
-			if ( ! $product instanceof \WC_Product || ! $product->needs_shipping() ) { continue; }
-			if ( Shipping_Rules::missing_fields( $product ) ) { return; }
-			$row = array( (float) wc_get_dimension( $product->get_length(), 'in' ), (float) wc_get_dimension( $product->get_width(), 'in' ), (float) wc_get_dimension( $product->get_height(), 'in' ), (float) wc_get_weight( $product->get_weight(), 'lbs' ) );
-			for ( $i = 0; $i < (int) $item['quantity']; $i++ ) { $items[] = $row; }
+			$line = $item['data'] ?? null;
+			if ( ! $line instanceof \WC_Product || ! $line->needs_shipping() ) { continue; }
+			foreach ( Shipping_Rules::packed_products( $line ) as list( $product, $per_line ) ) {
+				if ( Shipping_Rules::missing_fields( $product ) ) { return; }
+				$row = array( (float) wc_get_dimension( $product->get_length(), 'in' ), (float) wc_get_dimension( $product->get_width(), 'in' ), (float) wc_get_dimension( $product->get_height(), 'in' ), (float) wc_get_weight( $product->get_weight(), 'lbs' ) );
+				for ( $i = 0; $i < (int) $item['quantity'] * $per_line; $i++ ) { $items[] = $row; }
+			}
 		}
 		$parcels = $measured ? array( array( 'name' => 'Custom package' ) + $measured ) : Shipping_Rules::pack( $items );
 		if ( ! $parcels ) { return; }

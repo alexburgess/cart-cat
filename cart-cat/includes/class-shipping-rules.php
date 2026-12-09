@@ -54,6 +54,20 @@ final class Shipping_Rules {
 		return $detected || true === apply_filters( 'pupel_shipping_product_contains_wine', false, $product, $item ) || true === apply_filters( 'cart_cat_product_contains_wine', false, $product );
 	}
 
+	/**
+	 * The products that are physically packed for one cart line, each with its quantity per line.
+	 * A Bundle Bee kit ships as its bottles and items, so its own size does not matter.
+	 */
+	public static function packed_products( $product ): array {
+		if ( ! $product instanceof \Bundle_Bee_Product ) { return $product instanceof \WC_Product ? array( array( $product, 1 ) ) : array(); }
+		$rows = array();
+		foreach ( $product->get_components() as $row ) {
+			$component = wc_get_product( (int) ( $row['product_id'] ?? 0 ) );
+			if ( $component instanceof \WC_Product && ! $component instanceof \Bundle_Bee_Product && $component->needs_shipping() ) { $rows[] = array( $component, max( 1, (int) ( $row['quantity'] ?? 1 ) ) ); }
+		}
+		return $rows;
+	}
+
 	public static function package_has_wine( array $package ): bool {
 		foreach ( (array) ( $package['contents'] ?? array() ) as $item ) {
 			$product = $item['data'] ?? null;
@@ -216,10 +230,15 @@ final class Shipping_Rules {
 		foreach ( $rates as $rate ) {
 			if ( $rate instanceof \WC_Shipping_Rate && ! in_array( $rate->get_method_id(), array( 'pickup_location', 'local_pickup', 'legacy_local_pickup' ), true ) ) { return $rates; }
 		}
+		// Wine always needs a real carrier quote with the adult signature, never an estimate.
+		if ( self::package_has_wine( $package ) ) { return $rates; }
 		$missing = array();
 		foreach ( (array) ( $package['contents'] ?? array() ) as $item ) {
 			$product = $item['data'] ?? null;
-			if ( $product instanceof \WC_Product && $product->needs_shipping() && self::missing_fields( $product ) ) { $missing[] = $product->get_name(); }
+			if ( ! $product instanceof \WC_Product || ! $product->needs_shipping() ) { continue; }
+			foreach ( self::packed_products( $product ) as $row ) {
+				if ( self::missing_fields( $row[0] ) ) { $missing[] = $row[0]->get_name(); }
+			}
 		}
 		$cost = self::fallback_cost();
 		if ( ! $missing || null === $cost ) { return $rates; }

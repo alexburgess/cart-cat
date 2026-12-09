@@ -10,22 +10,25 @@ final class Shipping_Details {
 	public static function missing( $cart ): array {
 		$rows = array();
 		foreach ( $cart->get_cart() as $item ) {
-			$product = $item['data'] ?? null;
-			if ( ! $product instanceof \WC_Product || ! $product->needs_shipping() ) { continue; }
-			$missing = Shipping_Rules::missing_fields( $product );
-			if ( ! $missing || isset( $rows[ $product->get_id() ] ) ) { continue; }
-			$values = array();
-			foreach ( self::FIELDS as $field ) { $getter = 'get_' . $field; $values[ $field ] = (string) $product->$getter(); }
-			$suggested = Shipping_Rules::suggested_dimensions( $product );
-			$rows[ $product->get_id() ] = array(
-				'product_id' => $product->get_id(),
-				'name' => wp_strip_all_tags( $product->get_name() ),
-				'missing' => $missing,
-				'values' => $values,
-				'suggested' => $suggested ? $suggested : null,
-				'estimated' => $suggested && ! array_diff( $missing, array_keys( $suggested['values'] ) ),
-				'can_edit' => current_user_can( 'edit_product', $product->get_parent_id() ?: $product->get_id() ),
-			);
+			$item_product = $item['data'] ?? null;
+			if ( ! $item_product instanceof \WC_Product || ! $item_product->needs_shipping() ) { continue; }
+			foreach ( Shipping_Rules::packed_products( $item_product ) as $packed ) {
+				$product = $packed[0];
+				$missing = Shipping_Rules::missing_fields( $product );
+				if ( ! $missing || isset( $rows[ $product->get_id() ] ) ) { continue; }
+				$values = array();
+				foreach ( self::FIELDS as $field ) { $getter = 'get_' . $field; $values[ $field ] = (string) $product->$getter(); }
+				$suggested = Shipping_Rules::suggested_dimensions( $product );
+				$rows[ $product->get_id() ] = array(
+					'product_id' => $product->get_id(),
+					'name' => wp_strip_all_tags( $product === $item_product ? $product->get_name() : sprintf( '%s (in %s)', $product->get_name(), $item_product->get_name() ) ),
+					'missing' => $missing,
+					'values' => $values,
+					'suggested' => $suggested ? $suggested : null,
+					'estimated' => $suggested && ! array_diff( $missing, array_keys( $suggested['values'] ) ),
+					'can_edit' => current_user_can( 'edit_product', $product->get_parent_id() ?: $product->get_id() ),
+				);
+			}
 		}
 		return array_values( $rows );
 	}
