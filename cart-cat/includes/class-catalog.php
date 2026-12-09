@@ -8,6 +8,7 @@ final class Catalog {
 	const INDEX_PAGE_SIZE = 250;
 	const INDEX_MAX_PAGES = 4;
 	const INDEX_TTL = 300;
+	private const BUNDLE_TYPE = 'bundle_bee';
 	private static $index_dirty = false;
 	private static $index_shutdown = false;
 
@@ -33,7 +34,7 @@ final class Catalog {
 		if ( in_array( $taxonomy, array( 'product_cat', 'product_type' ), true ) || 0 === strpos( (string) $taxonomy, 'pa_' ) ) { self::invalidate_index(); }
 	}
 	private static function index_revision(): string {
-		return md5( CART_CAT_VERSION . ':' . get_option( 'cart_cat_catalog_revision', '0' ) . ':' . floor( time() / self::INDEX_TTL ) );
+		return md5( CART_CAT_VERSION . ':' . implode( ',', self::product_types() ) . ':' . get_option( 'cart_cat_catalog_revision', '0' ) . ':' . floor( time() / self::INDEX_TTL ) );
 	}
 	/** Staff-only catalog hints with no account pricing, add-on values, or cart data. */
 	public static function index( int $page = 0, string $revision = '', bool $check = false ) {
@@ -48,14 +49,14 @@ final class Catalog {
 		$query = new \WP_Query( array(
 			'post_type' => 'product', 'post_status' => 'publish', 'posts_per_page' => self::INDEX_PAGE_SIZE + 1, 'offset' => $page * self::INDEX_PAGE_SIZE,
 			'orderby' => 'ID', 'order' => 'ASC', 'fields' => 'ids', 'no_found_rows' => true, 'ignore_sticky_posts' => true,
-			'tax_query' => array( 'relation' => 'OR', array( 'taxonomy' => 'product_type', 'field' => 'slug', 'terms' => array( 'simple', 'variable' ) ), array( 'taxonomy' => 'product_type', 'operator' => 'NOT EXISTS' ) ),
+			'tax_query' => array( 'relation' => 'OR', array( 'taxonomy' => 'product_type', 'field' => 'slug', 'terms' => self::product_types() ), array( 'taxonomy' => 'product_type', 'operator' => 'NOT EXISTS' ) ),
 			'meta_query' => array( 'relation' => 'OR', array( 'key' => '_tribe_wooticket_for_event', 'compare' => 'NOT EXISTS' ), array( 'key' => '_tribe_wooticket_for_event', 'value' => array( '', '0' ), 'compare' => 'IN' ) ),
 		) );
 		$more = count( $query->posts ) > self::INDEX_PAGE_SIZE; $partial = false; $products = array();
 		foreach ( array_slice( $query->posts, 0, self::INDEX_PAGE_SIZE ) as $id ) {
 			$product = wc_get_product( $id );
 			if ( ! self::eligible( $product ) ) { continue; }
-			$price = $product->get_price( 'edit' ); $stock = $product->get_stock_status( 'edit' ); $terms = array( $product->get_name( 'edit' ), $product->get_sku( 'edit' ) );
+			$price = $product->get_price( 'edit' ); $stock = self::stock_status( $product, 'edit' ); $terms = array( $product->get_name( 'edit' ), $product->get_sku( 'edit' ) );
 			$selected = $product;
 			$options = array();
 			if ( $product->is_type( 'variable' ) ) {
@@ -89,7 +90,7 @@ final class Catalog {
 			return self::error( 'product_query', 'Use a shorter product search.' );
 		}
 		$store = \WC_Data_Store::load( 'product' );
-		$ids = '' === $query ? wc_get_products( array( 'limit' => 40, 'status' => 'publish', 'type' => array( 'simple', 'variable' ), 'return' => 'ids' ) ) : $store->search_products( $query, '', true, false, 100 );
+		$ids = '' === $query ? wc_get_products( array( 'limit' => 40, 'status' => 'publish', 'type' => self::product_types(), 'return' => 'ids' ) ) : $store->search_products( $query, '', true, false, 100 );
 		$products = array();
 		foreach ( $ids as $id ) {
 			$product = wc_get_product( $id );
@@ -124,7 +125,7 @@ final class Catalog {
 			$addons = self::addons( $product->get_id() );
 			$products[ $product->get_id() ] = array(
 				'id' => $product->get_id(), 'name' => $product->get_name(), 'sku' => $product->get_sku(), 'type' => $product->get_type(),
-				'price' => wc_format_decimal( $price ), 'stock_status' => $product->get_stock_status(),
+				'price' => wc_format_decimal( $price ), 'stock_status' => self::stock_status( $product ),
 				'requires_configuration' => $choose_variation || is_wp_error( $addons ) || ! empty( $addons ), 'available_variation_count' => $variation_count,
 				'direct_add' => self::direct_add( $product, $selected, $attribute_options, $addons ),
 			);
@@ -221,7 +222,7 @@ final class Catalog {
 			}
 		}
 		$price = $variations ? min( array_map( 'floatval', array_column( $variations, 'price' ) ) ) : $product->get_price( 'edit' );
-		$stock = $variations ? ( in_array( true, array_column( $variations, 'in_stock' ), true ) ? 'instock' : 'outofstock' ) : $product->get_stock_status();
+		$stock = $variations ? ( in_array( true, array_column( $variations, 'in_stock' ), true ) ? 'instock' : 'outofstock' ) : self::stock_status( $product );
 		return array(
 			'id' => $product->get_id(), 'name' => $product->get_name(), 'type' => $product->get_type(), 'variations' => $variations,
 			'price' => wc_format_decimal( $price ), 'stock_status' => $stock,
@@ -374,10 +375,34 @@ final class Catalog {
 		}
 	}
 
-	/** Server-side exclusions also apply to direct variation IDs. */
+	private static function product_types(): array {
+		$types = array( 'simple', 'variable' );
+		if ( class_exists( '\\Bundle_Bee_Product', false ) ) {
+			$types[] = self::BUNDLE_TYPE;
+		}
+		return $types;
+	}
+
+	private static function stock_status( \WC_Product $product, string $context = 'view' ): string {
+		if ( $product instanceof \Bundle_Bee_Product && ! $product->is_purchasable() ) {
+			return 'outofstock';
+		}
+		return $product->get_stock_status( $context );
+	}
+
+	/** Server-side exclusions also apply to direct variation and bundle component IDs. */
 	private static function eligible( $product ) {
-		if ( ! $product instanceof \WC_Product || ! in_array( $product->get_type(), array( 'simple', 'variable', 'variation' ), true ) || 'publish' !== $product->get_status() ) {
+		if ( ! $product instanceof \WC_Product || 'publish' !== $product->get_status() ) {
 			return false;
+		}
+		if ( ! $product instanceof \Bundle_Bee_Product ) {
+			if ( ! $product->is_type( array( 'simple', 'variable', 'variation' ) ) ) {
+				return false;
+			}
+			// Woo falls back to WC_Product_Simple when a custom type's plugin is missing.
+			if ( $product->is_type( 'simple' ) && has_term( self::BUNDLE_TYPE, 'product_type', $product->get_id() ) ) {
+				return false;
+			}
 		}
 		foreach ( array_filter( array( $product->get_id(), $product->get_parent_id() ) ) as $id ) {
 			if ( get_post_meta( $id, '_tribe_wooticket_for_event', true ) || ( function_exists( 'tec_rb_get_ticket_event_id_for_product' ) && tec_rb_get_ticket_event_id_for_product( $id ) ) ) {
@@ -387,7 +412,53 @@ final class Catalog {
 		if ( $product->is_type( 'variation' ) && self::is_glass_selection( $product, $product->get_variation_attributes() ) ) {
 			return false;
 		}
+		if ( $product instanceof \Bundle_Bee_Product ) {
+			foreach ( $product->get_components() as $row ) {
+				$component = wc_get_product( $row['product_id'] );
+				if ( ! $component || ! $component->is_type( array( 'simple', 'variation' ) ) || ! self::eligible( $component ) ) {
+					return false;
+				}
+			}
+		}
 		return true;
+	}
+
+	/** Check the combined on-hand demand before the native Woo order reservation. */
+	public static function check_bundle_stock( \WC_Cart $cart ): ?\WP_Error {
+		$bundle_quantities = array();
+		$components = array();
+		foreach ( $cart->get_cart() as $item ) {
+			$bundle = $item['data'];
+			if ( ! $bundle instanceof \Bundle_Bee_Product ) {
+				continue;
+			}
+			$recipe = $bundle->resolve_components();
+			if ( is_wp_error( $recipe ) ) {
+				return self::error( 'product_stock', $recipe->get_error_message() );
+			}
+			foreach ( $recipe as $row ) {
+				$product = $row['product'];
+				$quantity = $row['quantity'] * $item['quantity'];
+				if ( $quantity > 9999 ) {
+					return self::error( 'product_quantity', 'Reduce the bundle quantity so each component line contains at most 9,999 units.' );
+				}
+				if ( $product->managing_stock() && ! $product->backorders_allowed() ) {
+					$id = $product->get_stock_managed_by_id();
+					$bundle_quantities[ $id ] = ( $bundle_quantities[ $id ] ?? 0 ) + $quantity;
+					$components[ $id ] = $product;
+				}
+			}
+		}
+		if ( ! $components ) {
+			return null;
+		}
+		$cart_quantities = $cart->get_cart_item_quantities();
+		foreach ( $components as $id => $product ) {
+			if ( ! $product->has_enough_stock( $bundle_quantities[ $id ] + ( $cart_quantities[ $id ] ?? 0 ) ) ) {
+				return self::error( 'product_stock', sprintf( 'There is not enough stock of %s for the selected bundle and product quantities.', wp_strip_all_tags( $product->get_name() ) ) );
+			}
+		}
+		return null;
 	}
 
 	/** Keep the catalog and price preview on the same allowed variation set. */

@@ -3,7 +3,7 @@ Requires at least: 6.5
 Requires PHP: 8.1
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.1.23
+Stable tag: 0.1.24
 
 Prepare WooCommerce customer orders with store pricing, fulfillment, tax, and Square payment.
 
@@ -13,6 +13,10 @@ Cart Cat is a staff-only order preparation screen for WooCommerce administrators
 Install the supplied Quantity Crab and SquareWooSync compatibility changes before enabling payments. Use HTTPS and validate in a Square Sandbox staging environment before production release. Full installation and validation notes are included in the delivery bundle.
 
 == Changelog ==
+
+= 0.1.24 =
+Add fixed Bundle Bee products to staff orders. Validate constituent stock and apply wine shipping rules to the bottles inside each bundle.
+Rate bundles in UPS using the individual bottles and their shipping dimensions. Staff still add and edit the bundle as one product.
 
 = 0.1.23 =
 Add Form Orders with reusable order patterns, drag reordering, numbered and letter keyboard shortcuts, and confirmation after each successful product add. Start the next customer from the same pattern.

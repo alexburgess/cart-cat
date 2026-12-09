@@ -602,6 +602,11 @@
 			markTotalsPending(true);
 			$('cc-quote-dot').className = 'cc-dot';
 			$('cc-quote-notices').replaceChildren(el('p', {}, error.message));
+			if (error.code === 'cart_cat_vinoshipper') {
+				$('cc-rates').replaceChildren();
+				$('cc-heat-hold').replaceChildren();
+				$('cc-heat-hold').hidden = true;
+			}
 			if (error.data?.checkout_url) $('cc-quote-notices').append(orderLink('Continue at the store checkout', error.data.checkout_url, 'cc-order-link'));
 			return null;
 		}
