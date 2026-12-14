@@ -5,6 +5,8 @@ defined('ABSPATH') || exit;
 /** Shared payment owner for staff and native Woo order-pay. */
 final class Payments {
     private static $refund_context = array();
+    /** A reader attempt nobody finished is checked, then its unpaid Square order is cancelled. */
+    const READER_WINDOW = 900;
 
     public static function register(): void {
         add_filter('woocommerce_payment_gateways', static function ($gateways) { $gateways[] = Gateway::class; return $gateways; });
@@ -159,13 +161,27 @@ final class Payments {
         if ($cursor !== '') { return new \WP_Error('cart_cat_cards', 'The customer has too many card records to verify.'); }
         return $cards;
     }
+    /**
+     * The Square card ID On Cloud Wine charges for the customer's club releases:
+     * its "Default club card", kept in user meta. Display only.
+     */
+    private static function default_card_id($order): string {
+        $user_id = (int) $order->get_customer_id();
+        $card_id = '';
+        if ($user_id > 0) {
+            $default = get_user_meta($user_id, '_pupel_club_square_default', true);
+            if (is_array($default) && is_string($default['card_id'] ?? null)) { $card_id = $default['card_id']; }
+        }
+        $card_id = apply_filters('cart_cat_default_card_id', $card_id, $order);
+        return is_string($card_id) ? $card_id : '';
+    }
     public static function cards(int $order_id) {
         if (!current_user_can('manage_woocommerce')) { return new \WP_Error('cart_cat_forbidden', 'Staff access required.'); }
         $order = self::order($order_id); if (is_wp_error($order)) { return $order; }
         $scope = self::validate_scope($order); if (is_wp_error($scope)) { return $scope; }
         $raw = self::raw_cards($order); if (is_wp_error($raw)) { return $raw; }
-        $cards = array();
-        foreach ($raw as $card) { $cards[] = array('reference' => self::card_reference($order, $card['id']), 'brand' => sanitize_text_field($card['card_brand'] ?? ''), 'last4' => preg_replace('/[^0-9]/', '', (string) ($card['last_4'] ?? '')), 'expiry_month' => (int) $card['exp_month'], 'expiry_year' => (int) $card['exp_year']); }
+        $cards = array(); $default_id = self::default_card_id($order);
+        foreach ($raw as $card) { $cards[] = array('reference' => self::card_reference($order, $card['id']), 'brand' => sanitize_text_field($card['card_brand'] ?? ''), 'last4' => preg_replace('/[^0-9]/', '', (string) ($card['last_4'] ?? '')), 'expiry_month' => (int) $card['exp_month'], 'expiry_year' => (int) $card['exp_year'], 'default' => $default_id !== '' && hash_equals($default_id, (string) $card['id'])); }
         $result = array('cards' => $cards);
         if (!$cards) { $result['message'] = $order->get_meta('_cart_cat_square_customer_id', true) ? 'No enabled, unexpired cards are available for this customer in Square.' : 'Select a linked Square customer to use a card on file.'; }
         return $result;
@@ -207,6 +223,8 @@ final class Payments {
             $source_type = $request['source_type'] ?? '';
             $customer = (string) $order->get_meta('_cart_cat_square_customer_id', true);
             $source = self::source($order, $request, $channel); if (is_wp_error($source)) { return $source; }
+            $reader = $source_type === 'reader' ? self::reader_request($request, $context) : null;
+            if (is_wp_error($reader)) { return $reader; }
             if ($source_type === 'gift_card') {
                 $valid = Split_Payments::validate_request($request); if (is_wp_error($valid)) { return $valid; }
             }
@@ -230,6 +248,7 @@ final class Payments {
             }
             $attempt = array('id' => wp_generate_uuid4(), 'state' => 'creating_order', 'started' => time(), 'amount' => $amount, 'currency' => $order->get_currency(), 'version' => $version, 'fingerprint' => self::fingerprint($order), 'context' => $context, 'channel' => $channel, 'actor' => $channel === 'staff' ? get_current_user_id() : 0, 'source_type' => $source_type, 'customer_id' => $customer, 'square_order_id' => '', 'payment_id' => '', 'reconciliations' => 0);
             $attempt['itemization'] = $itemization;
+            if ($reader) { $attempt['reader'] = array('application_id' => $reader['application_id'], 'issued_at' => time()); }
             if ($source_type === 'gift_card') { $attempt = Split_Payments::initialize($order, $attempt); }
             self::save($order, $attempt);
             if (Stock_Hold::managed($order)) {
@@ -251,6 +270,14 @@ final class Payments {
             $attempt['square_order_id'] = $sq_order['id'];
             $order->update_meta_data('square_order_id', $sq_order['id']);
             $attempt['state'] = 'charging'; self::save($order, $attempt);
+            if ($reader) {
+                // The reader now owns the charge. Reconciliation finds its payment on this
+                // Square order, or cancels the unpaid Square order if the reader never pays it.
+                self::schedule($order->get_id());
+                $out = self::result($order, 'reader');
+                $out['reader'] = self::reader_launch($order, $attempt);
+                return $out;
+            }
             if (Split_Payments::owns($attempt)) { return Split_Payments::send($order, $attempt, $request, $channel, $source); }
             $body = array('idempotency_key' => $attempt['id'], 'source_id' => $source, 'amount_money' => array('amount' => $amount, 'currency' => $attempt['currency']), 'autocomplete' => true, 'location_id' => $context['location_id'], 'order_id' => $sq_order['id'], 'reference_id' => self::reference($order, $attempt), 'customer_details' => array('customer_initiated' => true, 'seller_keyed_in' => $channel === 'staff' && $source_type === 'token'));
             if ($channel === 'customer' && $source_type === 'token' && $verification !== '') { $body['verification_token'] = $verification; }
@@ -280,6 +307,10 @@ final class Payments {
             $cards = self::raw_cards($order); if (is_wp_error($cards)) { return $cards; }
             foreach ($cards as $card) { if (hash_equals(self::card_reference($order, $card['id']), (string) ($request['card_reference'] ?? ''))) { return $card['id']; } }
             return new \WP_Error('cart_cat_card', 'The selected card is no longer available for this customer.');
+        }
+        if ($type === 'reader') {
+            // A card reader collects the card itself; no token or provider ID is ever accepted from the caller.
+            return $channel === 'staff' ? 'reader' : new \WP_Error('cart_cat_forbidden', 'Card readers are available only to staff.');
         }
         if (!in_array($type, array('token', 'gift_card'), true)) { return new \WP_Error('cart_cat_source', 'Select a payment method.'); }
         $source = $request['token'] ?? '';
@@ -372,7 +403,7 @@ final class Payments {
                         return self::result($order, 'checking', 'Square captured this payment. The order’s stock bookkeeping needs review; do not charge again.');
                     }
                 } else { $order->payment_complete($payment['id']); }
-                $order->add_order_note('Cart Cat Square payment captured. Payment ID: ' . $payment['id'] . '. Channel: ' . $attempt['channel'] . ($attempt['actor'] ? '. Staff user #' . $attempt['actor'] : '') . '.');
+                $order->add_order_note('Cart Cat Square payment captured. Payment ID: ' . $payment['id'] . '. Channel: ' . $attempt['channel'] . (($attempt['source_type'] ?? '') === 'reader' ? ' (Tap or Dip)' : '') . ($attempt['actor'] ? '. Staff user #' . $attempt['actor'] : '') . '.');
             }
             return self::result($order, 'paid');
         }
@@ -415,6 +446,10 @@ final class Payments {
             $response = Square::request('GET', '/v2/payments/' . rawurlencode($attempt['payment_id']));
             return is_wp_error($response) ? self::checking($order, $attempt) : self::apply_payment($order, $attempt, $response['payment'] ?? array());
         }
+        if (self::is_reader($attempt)) {
+            $issued = (int) ($attempt['reader']['issued_at'] ?? $attempt['started'] ?? 0);
+            return self::reader_settle($order, $attempt, $issued + self::READER_WINDOW < time());
+        }
         // No token is persisted. Look up the original payment; absence is never proof of failure.
         $cursor = ''; $matches = array(); $pages = 0;
         do {
@@ -427,6 +462,95 @@ final class Payments {
         } while ($cursor !== '' && $pages < 10);
         if (count($matches) === 1 && $cursor === '') { return self::apply_payment($order, $attempt, $matches[0]); }
         return self::checking($order, $attempt, 'Square payment status is not yet confirmed. Do not charge again.');
+    }
+    private static function is_reader(array $attempt): bool {
+        return ($attempt['source_type'] ?? '') === 'reader' && is_array($attempt['reader'] ?? null);
+    }
+    /** The caller names its reader application; the reader must take payment at this store's Square location. */
+    private static function reader_request(array $request, array $context) {
+        $reader = $request['reader'] ?? null;
+        $application = is_array($reader) ? ($reader['application_id'] ?? '') : '';
+        if (!is_string($application) || !preg_match('/^[A-Za-z0-9_.:-]{1,255}$/D', $application) || !is_array($reader) || ($reader['location_id'] ?? '') !== $context['location_id'] || $context['currency'] !== 'USD') {
+            return new \WP_Error('cart_cat_reader', 'The card reader is not set up for this store’s Square location.', array('status' => 409));
+        }
+        return array('application_id' => $application);
+    }
+    private static function reader_launch($order, array $attempt): array {
+        return array('attempt_id' => $attempt['id'], 'application_id' => $attempt['reader']['application_id'], 'order_id' => $attempt['square_order_id'],
+            'reference_id' => self::reference($order, $attempt), 'location_id' => $attempt['context']['location_id'],
+            'customer_id' => $attempt['customer_id'] !== '' ? $attempt['customer_id'] : null, 'amount' => $attempt['amount'], 'currency' => $attempt['currency']);
+    }
+    /**
+     * Report a reader's outcome. A payment ID is verified with Square like any other capture.
+     * Without one, the attempt's Square order decides: a payment on it is recorded, and an
+     * unpaid order is cancelled in Square first, so no later charge can land on it.
+     */
+    public static function reader_finish(int $order_id, array $request) {
+        if (!current_user_can('manage_woocommerce')) { return new \WP_Error('cart_cat_forbidden', 'Staff access required.'); }
+        $lease = Payment_Lock::acquire($order_id); if (is_wp_error($lease)) { return $lease; }
+        try {
+            $order = self::order($order_id); if (is_wp_error($order)) { return $order; }
+            $attempt = self::meta_array($order, '_cart_cat_payment_attempt');
+            $named = (string) ($request['attempt_id'] ?? '');
+            if (!self::is_reader($attempt) || ($named === '' ? empty($request['cancel']) : !hash_equals((string) ($attempt['id'] ?? ''), $named)) || (int) ($attempt['actor'] ?? 0) !== get_current_user_id()) {
+                return new \WP_Error('cart_cat_reader_attempt', 'This card reader payment is not the order’s current payment. Check the order’s payment status.', array('status' => 409));
+            }
+            if (self::settled($order) || in_array($attempt['state'] ?? '', array('paid', 'declined'), true)) { return self::result($order); }
+            if (!hash_equals((string) ($attempt['fingerprint'] ?? ''), self::fingerprint($order))) { return self::reconcile_locked($order, $attempt); }
+            $payment_id = $request['payment_id'] ?? null;
+            if (is_string($payment_id) && $payment_id !== '') {
+                if (!preg_match('/^[A-Za-z0-9_-]{1,192}$/D', $payment_id)) { return new \WP_Error('cart_cat_reader_payment', 'The card reader returned an invalid payment reference. Check the order’s payment status.', array('status' => 400)); }
+                $response = Square::request('GET', '/v2/payments/' . rawurlencode($payment_id));
+                return is_wp_error($response) ? self::checking($order, $attempt) : self::apply_payment($order, $attempt, $response['payment'] ?? array());
+            }
+            return self::reader_settle($order, $attempt, !empty($request['cancel']));
+        } finally { Payment_Lock::release($lease); }
+    }
+    private static function reader_settle($order, array $attempt, bool $cancel) {
+        $square_id = (string) ($attempt['square_order_id'] ?? '');
+        if ($square_id === '' || !preg_match('/^[A-Za-z0-9_-]{1,192}$/D', $square_id)) { return self::checking($order, $attempt); }
+        $response = Square::request('GET', '/v2/orders/' . rawurlencode($square_id));
+        if (is_wp_error($response)) { return self::checking($order, $attempt); }
+        $sale = $response['order'] ?? array();
+        $verified = static function ($sale) use ($order, $attempt, $square_id): bool {
+            return is_array($sale) && ($sale['id'] ?? '') === $square_id && ($sale['reference_id'] ?? '') === self::reference($order, $attempt) && ($sale['location_id'] ?? '') === $attempt['context']['location_id'];
+        };
+        if (!$verified($sale)) {
+            $attempt['state'] = 'review'; self::save($order, $attempt); self::schedule($order->get_id());
+            return self::result($order, 'checking', 'The card reader’s Square order needs review. Do not charge again.');
+        }
+        $failed = array();
+        $tenders = static function ($sale): array {
+            $ids = array();
+            foreach ((array) ($sale['tenders'] ?? array()) as $tender) { $id = (string) ($tender['payment_id'] ?? $tender['id'] ?? ''); if ($id !== '') { $ids[] = $id; } }
+            return array_values(array_unique($ids));
+        };
+        $ids = $tenders($sale);
+        if (count($ids) > 1) {
+            $attempt['state'] = 'review'; self::save($order, $attempt); self::schedule($order->get_id());
+            return self::result($order, 'checking', 'More than one card reader payment was found. Review it in Square before charging again.');
+        }
+        if ($ids) {
+            if (!preg_match('/^[A-Za-z0-9_-]{1,192}$/D', $ids[0])) { return self::checking($order, $attempt); }
+            $payment = Square::request('GET', '/v2/payments/' . rawurlencode($ids[0]));
+            if (is_wp_error($payment)) { return self::checking($order, $attempt); }
+            $payment = $payment['payment'] ?? array();
+            if (!in_array($payment['status'] ?? '', array('FAILED', 'CANCELED'), true)) { return self::apply_payment($order, $attempt, $payment); }
+            $failed[] = $ids[0];
+        }
+        if (!$cancel) { return self::checking($order, $attempt, 'Waiting for the card reader payment. Do not charge again.'); }
+        if (($sale['state'] ?? '') !== 'CANCELED') {
+            if (($sale['state'] ?? '') !== 'OPEN' || !is_int($sale['version'] ?? null)) { return self::checking($order, $attempt); }
+            $updated = Square::request('PUT', '/v2/orders/' . rawurlencode($square_id), array('idempotency_key' => $attempt['id'] . '-reader-cancel-' . $sale['version'], 'order' => array('version' => $sale['version'], 'state' => 'CANCELED')));
+            if (is_wp_error($updated)) { return self::checking($order, $attempt); }
+            $sale = $updated['order'] ?? array();
+            if (!$verified($sale) || ($sale['state'] ?? '') !== 'CANCELED') { return self::checking($order, $attempt); }
+        }
+        if (array_diff($tenders($sale), $failed)) { return self::checking($order, $attempt); }
+        $attempt['state'] = 'declined'; $attempt['reader']['cancelled_at'] = time(); self::save($order, $attempt);
+        $order->add_order_note('Cart Cat Tap or Dip payment did not complete. Its Square order was cancelled; no payment was captured.');
+        if (Stock_Hold::managed($order)) { Orders::expire_locked($order); }
+        return self::result($order, 'declined', 'The Tap or Dip payment didn’t go through. No charge was made.');
     }
     public static function status(int $order_id) {
         $order = self::order($order_id); if (is_wp_error($order)) { return $order; }

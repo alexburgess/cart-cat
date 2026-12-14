@@ -3,7 +3,7 @@ Requires at least: 6.5
 Requires PHP: 8.1
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.1.25
+Stable tag: 0.1.26
 
 Prepare WooCommerce customer orders with store pricing, fulfillment, tax, and Square payment.
 
@@ -14,12 +14,17 @@ Install the supplied Quantity Crab and SquareWooSync compatibility changes befor
 
 == Changelog ==
 
+= 0.1.26 =
+Cards on file mark the customer's On Cloud Wine default club card with a "default" badge.
+
 = 0.1.25 =
 Ship items without wine properly. UPS quotes for packages without wine no longer add an adult signature and use the boxes in Cart Cat Settings instead of wine shippers. Wine shipments are unchanged.
 Add live USPS rates through the store's Shippo account for orders without wine (add "USPS (Shippo live rates)" to a shipping zone).
 Products missing weight or size are quoted with their Catalog Canary rule sizes. If none applies, a configurable "Shipping (estimate)" charge ($15 by default) is offered and the order is noted for staff.
 Cart Cat shows the On Cloud Wine shipping box for each order and lets staff choose another box or a custom package. For a custom package, staff can enter its size and total weight so UPS and USPS quote that exact package; the size is noted on the order for On Cloud Wine. Staff can enter missing weight and size and save them to the product without leaving Cart Cat.
 Bundles that contain wine count as wine: they keep the adult signature, are never offered USPS and never get the shipping estimate. Shipping details list a bundle's items that are missing a size.
+Staff can take a Cart Cat payment on a card reader (Tap or Dip) from On Cloud Wine. Cart Cat prepares the Square order and checks the reader's payment against it before marking the order paid. A reader payment that never completes is cancelled in Square, so no later charge can land on it, and the order can then be paid another way.
+Product search takes an optional limit (up to 100) so On Cloud Wine can look past the first 30 matches. Cart Cat's own search still shows 30.
 
 = 0.1.24 =
 Add fixed Bundle Bee products to staff orders. Validate constituent stock and apply wine shipping rules to the bottles inside each bundle.
