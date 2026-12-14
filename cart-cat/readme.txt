@@ -3,7 +3,7 @@ Requires at least: 6.5
 Requires PHP: 8.1
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.1.25
+Stable tag: 0.1.26
 
 Prepare WooCommerce customer orders with store pricing, fulfillment, tax, and Square payment.
 
@@ -13,6 +13,9 @@ Cart Cat is a staff-only order preparation screen for WooCommerce administrators
 Install the supplied Quantity Crab and SquareWooSync compatibility changes before enabling payments. Use HTTPS and validate in a Square Sandbox staging environment before production release. Full installation and validation notes are included in the delivery bundle.
 
 == Changelog ==
+
+= 0.1.26 =
+Cards on file mark the customer's default card, the one club charges use, with a "default" badge.
 
 = 0.1.25 =
 Ship items without wine properly. UPS quotes for packages without wine no longer add an adult signature and use the boxes in Cart Cat Settings instead of wine shippers. Wine shipments are unchanged.

@@ -159,13 +159,27 @@ final class Payments {
         if ($cursor !== '') { return new \WP_Error('cart_cat_cards', 'The customer has too many card records to verify.'); }
         return $cards;
     }
+    /**
+     * The Square card ID the customer's club charges use: their default saved
+     * WooCommerce payment token, which holds the Square card ID. Display only.
+     */
+    private static function default_card_id($order): string {
+        $user_id = (int) $order->get_customer_id();
+        $card_id = '';
+        if ($user_id > 0 && class_exists('WC_Payment_Tokens')) {
+            $token = \WC_Payment_Tokens::get_customer_default_token($user_id);
+            if ($token) { $card_id = (string) $token->get_token(); }
+        }
+        $card_id = apply_filters('cart_cat_default_card_id', $card_id, $order);
+        return is_string($card_id) ? $card_id : '';
+    }
     public static function cards(int $order_id) {
         if (!current_user_can('manage_woocommerce')) { return new \WP_Error('cart_cat_forbidden', 'Staff access required.'); }
         $order = self::order($order_id); if (is_wp_error($order)) { return $order; }
         $scope = self::validate_scope($order); if (is_wp_error($scope)) { return $scope; }
         $raw = self::raw_cards($order); if (is_wp_error($raw)) { return $raw; }
-        $cards = array();
-        foreach ($raw as $card) { $cards[] = array('reference' => self::card_reference($order, $card['id']), 'brand' => sanitize_text_field($card['card_brand'] ?? ''), 'last4' => preg_replace('/[^0-9]/', '', (string) ($card['last_4'] ?? '')), 'expiry_month' => (int) $card['exp_month'], 'expiry_year' => (int) $card['exp_year']); }
+        $cards = array(); $default_id = self::default_card_id($order);
+        foreach ($raw as $card) { $cards[] = array('reference' => self::card_reference($order, $card['id']), 'brand' => sanitize_text_field($card['card_brand'] ?? ''), 'last4' => preg_replace('/[^0-9]/', '', (string) ($card['last_4'] ?? '')), 'expiry_month' => (int) $card['exp_month'], 'expiry_year' => (int) $card['exp_year'], 'default' => $default_id !== '' && hash_equals($default_id, (string) $card['id'])); }
         $result = array('cards' => $cards);
         if (!$cards) { $result['message'] = $order->get_meta('_cart_cat_square_customer_id', true) ? 'No enabled, unexpired cards are available for this customer in Square.' : 'Select a linked Square customer to use a card on file.'; }
         return $result;

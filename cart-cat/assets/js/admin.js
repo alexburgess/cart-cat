@@ -1697,7 +1697,9 @@
 			box.append(el('p', { class: 'cc-help' }, 'Select the customer’s card and confirm the charge with their authorization.'));
 			state.cards.forEach((card) => {
 				const label = el('label', { class: 'cc-radio' });
-				label.append(el('input', { type: 'radio', name: 'cc-saved-card', value: card.reference }), el('span', {}, `${card.brand} •••• ${card.last4} · ${card.expiry_month}/${card.expiry_year}`));
+				const text = el('span', {}, `${card.brand} •••• ${card.last4} · ${card.expiry_month}/${card.expiry_year}`);
+				if (card.default) text.append(' ', el('span', { class: 'cc-badge cc-badge-neutral', title: 'Default card, used for club charges' }, 'default'));
+				label.append(el('input', { type: 'radio', name: 'cc-saved-card', value: card.reference }), text);
 				box.append(label);
 			});
 			box.append(button(`Charge saved card · ${money(paymentAmount())}`, () => {
