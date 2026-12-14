@@ -15,7 +15,7 @@ Install the supplied Quantity Crab and SquareWooSync compatibility changes befor
 == Changelog ==
 
 = 0.1.26 =
-Cards on file mark the customer's default card, the one club charges use, with a "default" badge.
+Cards on file mark the customer's On Cloud Wine default club card with a "default" badge.
 
 = 0.1.25 =
 Ship items without wine properly. UPS quotes for packages without wine no longer add an adult signature and use the boxes in Cart Cat Settings instead of wine shippers. Wine shipments are unchanged.

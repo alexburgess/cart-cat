@@ -160,15 +160,15 @@ final class Payments {
         return $cards;
     }
     /**
-     * The Square card ID the customer's club charges use: their default saved
-     * WooCommerce payment token, which holds the Square card ID. Display only.
+     * The Square card ID On Cloud Wine charges for the customer's club releases:
+     * its "Default club card", kept in user meta. Display only.
      */
     private static function default_card_id($order): string {
         $user_id = (int) $order->get_customer_id();
         $card_id = '';
-        if ($user_id > 0 && class_exists('WC_Payment_Tokens')) {
-            $token = \WC_Payment_Tokens::get_customer_default_token($user_id);
-            if ($token) { $card_id = (string) $token->get_token(); }
+        if ($user_id > 0) {
+            $default = get_user_meta($user_id, '_pupel_club_square_default', true);
+            if (is_array($default) && is_string($default['card_id'] ?? null)) { $card_id = $default['card_id']; }
         }
         $card_id = apply_filters('cart_cat_default_card_id', $card_id, $order);
         return is_string($card_id) ? $card_id : '';
