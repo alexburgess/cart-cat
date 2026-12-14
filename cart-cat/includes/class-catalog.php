@@ -84,7 +84,12 @@ final class Catalog {
 		return $result;
 	}
 
-	public static function search( string $query ) {
+	/**
+	 * Cart Cat's own search shows the first 30 matches. On Cloud Wine asks for
+	 * more, up to 100, so it can list the products staff can add first.
+	 */
+	public static function search( string $query, int $limit = 30 ) {
+		$limit = max( 1, min( 100, $limit ) );
 		$query = sanitize_text_field( $query );
 		if ( strlen( $query ) > 120 ) {
 			return self::error( 'product_query', 'Use a shorter product search.' );
@@ -129,7 +134,7 @@ final class Catalog {
 				'requires_configuration' => $choose_variation || is_wp_error( $addons ) || ! empty( $addons ), 'available_variation_count' => $variation_count,
 				'direct_add' => self::direct_add( $product, $selected, $attribute_options, $addons ),
 			);
-			if ( count( $products ) >= 30 ) {
+			if ( count( $products ) >= $limit ) {
 				break;
 			}
 		}
